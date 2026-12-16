@@ -1,17 +1,15 @@
 {
-  "name": "dsh-xdpool",
+  "name": "yg-harness-pool",
   "displayName": "DSH XD Pool",
-  "description": "One DSH model pool for every free quota you have: merge all locally signed-in WorkBuddy accounts with auto-failover, sign in to 13 vendors by QR/web, aggregate 76 vendors' free tiers, plus a usage dashboard, model routing, a local OpenAI-compatible gateway and a points-automation suite.",
+  "description": "私有维护副本，基于 XDTrees/dsh-xdpool",
   "version": "2.6.5",
-  "license": "MIT",
-  "author": "XDTrees",
-  "homepage": "https://github.com/XDTrees/dsh-xdpool#readme",
+  "homepage": "https://github.com/Burning-Light/yg-harness-pool#readme",
   "bugs": {
     "url": "https://github.com/XDTrees/dsh-xdpool/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/XDTrees/dsh-xdpool.git"
+    "url": "git+https://github.com/Burning-Light/yg-harness-pool.git"
   },
   "keywords": [
     "dsh-plugin",
@@ -132,5 +130,6 @@
     "@deepseek-ai/dsh-credentials": {
       "optional": true
     }
-  }
+  },
+  "private": true
 }
