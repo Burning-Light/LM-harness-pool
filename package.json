@@ -1,15 +1,15 @@
 {
-  "name": "yg-harness-pool",
+  "name": "ds-harness-pool",
   "displayName": "DSH XD Pool",
   "description": "私有维护副本，基于 XDTrees/dsh-xdpool",
   "version": "2.6.5",
-  "homepage": "https://github.com/Burning-Light/yg-harness-pool#readme",
+  "homepage": "https://github.com/Burning-Light/ds-harness-pool#readme",
   "bugs": {
     "url": "https://github.com/XDTrees/dsh-xdpool/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Burning-Light/yg-harness-pool.git"
+    "url": "git+https://github.com/Burning-Light/ds-harness-pool.git"
   },
   "keywords": [
     "dsh-plugin",

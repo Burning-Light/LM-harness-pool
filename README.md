@@ -1,4 +1,4 @@
-# yg-harness-pool
+# ds-harness-pool
 
 本人自用的私有维护副本。基于上游项目 [XDTrees/dsh-xdpool](https://github.com/XDTrees/dsh-xdpool)，在此之上做个人定制。
 
