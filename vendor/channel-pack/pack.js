@@ -30831,6 +30831,47 @@ var AccountPool = class {
    * 在池这一层排除（而非让调用方自己跳过）是必要的：调用方只能拿到
    * 「池认为最优的一个」，无法枚举候选自己去重。
    */
+  orderCandidatesByUsage(provider, candidates) {
+    let strategy = "priority";
+    try {
+      const raw = process.env.DSH_XDPOOL_CHANNEL_USAGE;
+      if (raw) {
+        const map = JSON.parse(raw);
+        const chosen = map && typeof map === "object" ? map[provider] : void 0;
+        if (typeof chosen === "string" && ["priority", "round-robin", "balanced", "sticky", "expiry"].includes(chosen)) strategy = chosen;
+      }
+    } catch {}
+    if (strategy === "priority" || candidates.length < 2) return candidates;
+    if (strategy === "balanced") {
+      const now = Date.now();
+      const nextLimit = (a) => {
+        if (!a.modelRateLimits) return Infinity;
+        let best = Infinity;
+        for (const at of Object.values(a.modelRateLimits)) if (typeof at === "number" && at > now && at < best) best = at;
+        return best;
+      };
+      return [...candidates].sort((a, b) => nextLimit(a) - nextLimit(b));
+    }
+    if (strategy === "round-robin") {
+      const cursor = this.__usageCursor && Number.isInteger(this.__usageCursor[provider]) ? this.__usageCursor[provider] : 0;
+      const index = ((cursor % candidates.length) + candidates.length) % candidates.length;
+      this.__usageCursor = { ...(this.__usageCursor || {}), [provider]: (index + 1) % candidates.length };
+      return [...candidates.slice(index), ...candidates.slice(0, index)];
+    }
+    if (strategy === "expiry") {
+      return [...candidates].sort((a, b) => {
+        const ea = typeof a.expiresAt === "number" && a.expiresAt > 0 ? a.expiresAt : Infinity;
+        const eb = typeof b.expiresAt === "number" && b.expiresAt > 0 ? b.expiresAt : Infinity;
+        return ea - eb;
+      });
+    }
+    // sticky: keep using the same account until it is no longer a candidate
+    const stickyId = this.__stickyAccount && this.__stickyAccount[provider];
+    const stuck = stickyId ? candidates.find((a) => a.id === stickyId) : void 0;
+    if (stuck) return [stuck, ...candidates.filter((a) => a.id !== stickyId)];
+    this.__stickyAccount = { ...(this.__stickyAccount || {}), [provider]: candidates[0].id };
+    return candidates;
+  }
   async getAvailableAccount(provider, modelId, excludeAccountIds) {
     const candidates = this.readAccounts().filter((a) => a.provider === provider && a.enabled).filter((a) => excludeAccountIds === void 0 || !excludeAccountIds.has(a.id)).filter((a) => {
       if (modelId.length === 0) return true;
@@ -30839,8 +30880,10 @@ var AccountPool = class {
       return resetAt === void 0 || resetAt === 0 || Date.now() >= resetAt;
     });
     if (candidates.length === 0) return null;
+    const ordered = this.orderCandidatesByUsage(provider, candidates);
+    if (ordered.length === 0) return null;
     const failures = [];
-    for (const entry of candidates) {
+    for (const entry of ordered) {
       let resolved;
       try {
         resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef));
