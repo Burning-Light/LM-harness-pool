@@ -1,5 +1,5 @@
 {
-  "name": "LM-harness-pool",
+  "name": "dsh-xdpool",
   "displayName": "DSH XD Pool",
   "description": "私有维护副本，基于 XDTrees/dsh-xdpool",
   "version": "2.6.5",
