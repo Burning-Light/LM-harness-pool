@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LM-harness-pool",
+    "description": "基于 XDTrees/dsh-xdpool（上游 v2.6.5）的自维护副本。"
+  }
+}
