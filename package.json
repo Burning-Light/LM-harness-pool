@@ -38,10 +38,12 @@
     "./client": "./lib/client.js",
     "./vendor/channel-pack/pack.js": "./vendor/channel-pack/pack.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*": "./locale/*"
   },
   "files": [
     "lib",
+    "locale",
     "vendor",
     "cordis.patch.yml",
     "screenshots.json",
