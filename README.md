@@ -4,7 +4,7 @@
 
 ## 版本与补丁
 
-- 当前基线：上游 v2.6.5（`package.json` 版本 `2.6.5`）
+- 当前版本：`v2.6.5-lm.1`（基于上游 v2.6.5）
 - 各版本补丁说明与更迭记录统一维护在 [Releases](https://github.com/Burning-Light/LM-harness-pool/releases)
 - 本仓库直接保存定制后的构建产物（`lib/`、`vendor/channel-pack/` 等），便于 DSH 以 GitHub 依赖方式安装
 
