@@ -20,3 +20,5 @@
 7. **渲染增强**：积分面板渲染改用新的 `expiring/permanent/nearestExpiryMs/updatedAt` 字段，展示临期/永久积分、最近到期时间与刷新时刻，并补充相关 CSS。
 
 其余文件保持上游 v2.6.5 原样。本仓库只记录个人定制，不作为独立发布。
+
+> 注意：`package.json` 的 `name` 必须保持 `dsh-xdpool`，DSH 按此包名加载插件；仓库前缀 LM 仅用于 GitHub 命名，不能作为运行时包名。
