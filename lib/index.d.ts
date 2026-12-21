@@ -1170,6 +1170,15 @@ export declare class WorkBuddyAccountPool {
   private externalSource?;
   constructor(options?: AccountPoolOptions);
   /**
+   * Adopt a credential minted by the browser sign-in flow.
+   *
+   * It is an independent upstream session, so it must survive desktop account
+   * switches. Replacing the matching account in place also clears any stale
+   * "sign-in was rejected" bench and makes the new login win over a cached
+   * credential for the same uid.
+   */
+  adoptBrowserCredential(credential: WorkBuddyCredential): Promise<WorkBuddyAccount>;
+  /**
    * Re-apply configuration that only affects discovery and cooldown policy,
    * without rebuilding the pool. A later `scan()` uses the new auth dirs and
    * cooldown window; existing accounts keep their in-memory state.
@@ -4168,10 +4177,30 @@ export declare function readPreferredIdSync(path?: string): string | undefined;
  */
 export declare function writePreferredId(accountId: string | undefined, path?: string): Promise<void>;
 //#endregion
+//#region src/browser-login.d.ts
+interface BrowserLoginStartResult {
+  sessionId: string;
+  authUrl: string;
+  opened: boolean;
+}
+interface BrowserLoginPollResult {
+  done: boolean;
+  success?: boolean;
+  name?: string;
+  message?: string;
+  error?: string;
+}
+interface BrowserLoginManager {
+  start(region: PoolRegion): Promise<BrowserLoginStartResult>;
+  poll(sessionId: string): BrowserLoginPollResult;
+}
+//#endregion
 //#region src/web-status.d.ts
 /** Constructor dependencies — a narrow slice of the pool runtime. */
 interface PoolStatusRouteOptions {
   pool: WorkBuddyAccountPool;
+  /** Browser sign-in manager used by the region cards' "Add account" button. */
+  browserLogin?: BrowserLoginManager;
   /** One catalog per region; the card reads the one for its active tab. */
   catalogs: Readonly<Record<PoolRegion, WorkBuddyCatalog>>;
   client: WorkBuddyUpstreamClient;
