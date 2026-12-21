@@ -1,6 +1,14 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.3 — 客户端指纹对齐 WorkBuddy 5.13.2 / CLI 2.185.0
+
+- `CLIENT_UA`：`CLI/2.63.2 CodeBuddy/2.63.2` → `CLI/2.185.0 CodeBuddy/2.185.0`
+- `X-IDE-Version`：`5.5.6` → `5.13.2`
+- `DESKTOP_TASK_UA`：`WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1` → `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`
+- `chatCompletionHeaders()`：补 `User-Agent: DESKTOP_TASK_UA`，主聊天请求不再发旧 CodeBuddy CLI UA 配 `X-IDE-Type: WorkBuddy` 的混搭身份
+- 桌面事件上报 `ideVersion` / `extVersion`：`5.5.6` → `5.13.2`
+
 ## 2.6.5 — 安装不再被判失败，积分面板不再空白
 
 > 五张 issue，三个独立根因。前两张是同一件事的两面：2.6.4 的 postinstall 会把**本来能用的安装**判成失败。
