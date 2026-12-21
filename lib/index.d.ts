@@ -4491,6 +4491,10 @@ export interface Config {
    * (the aggregate switch does not govern it — it is not an aggregate provider).
    */
   freeLane?: boolean;
+  /** Doubao model ids switched off in the channel card. */
+  doubaoDisabledModels?: string[];
+  /** Hide every Doubao model from the picker. */
+  doubaoHideAllModels?: boolean;
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {

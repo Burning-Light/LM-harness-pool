@@ -1,19 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-## 2.6.5-lm.4 — 原有 2.6.5 基础上回移豆包渠道
+## 2.6.5-lm.5 — 豆包多账号池、失败轮换冷却与模型选择过滤
 
-- 基线保持 v2.6.5，源码回移上游 2.7.0–2.7.3 的豆包渠道（`src/doubao-*` 共 16 个模块 + 客户端豆包面板），重新编译 `lib/`
-- 豆包功能：Chrome/Edge 浏览器扫码登录、`/dsh-xdpool/doubao/*` 路由（会话/额度/模型/活动）、模型选择器 Host Adapter、账号池与自动化
-- 保留 `2.6.5-lm.3` 的 6 处 WorkBuddy 指纹改动与 `LM-harness-pool` 显示名、`./locale/*` 导出
-- 未引入 2.6.6/2.6.7 及 3.x 的其它改动
-## 2.6.5-lm.3 — 客户端指纹对齐 WorkBuddy 5.13.2 / CLI 2.185.0
+基于 2.6.5-lm.4 的私有扩展（不升级到 3.x）：
 
-- `CLIENT_UA`：`CLI/2.63.2 CodeBuddy/2.63.2` → `CLI/2.185.0 CodeBuddy/2.185.0`
-- `X-IDE-Version`：`5.5.6` → `5.13.2`
-- `DESKTOP_TASK_UA`：`WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1` → `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`
-- `chatCompletionHeaders()`：补 `User-Agent: DESKTOP_TASK_UA`，主聊天请求不再发旧 CodeBuddy CLI UA 配 `X-IDE-Type: WorkBuddy` 的混搭身份
-- 桌面事件上报 `ideVersion` / `extVersion`：`5.5.6` → `5.13.2`
+- 豆包多账号：`doubao-sessions.json` 持久化账号列表（自动迁移旧 `doubao-session.json`），每个账号使用独立浏览器 profile 与调试端口（slot 0 保持旧路径/9333），新增账号不再覆盖旧账号；频道卡片可列出、设为当前、按账号删除，删除时清理对应浏览器 profile。
+- 模型调用按账号轮换：每轮从上次成功账号的下一账号开始选，遇到风控（`rate_limited`）、额度耗尽（`quota_exhausted`）、登录态失效（`session_dead`）时自动切换下一个账号并给失败账号设置冷却；每账号请求显式携带自己的凭据，避免并发串号。额度查询按账号隔离缓存。
+- 豆包模型选择过滤：`doubaoDisabledModels` / `doubaoHideAllModels` 接入插件配置，宿主适配器与豆包 lane 的模型列表按该配置过滤，设置里取消勾选的豆包模型不再出现在对话模型选择器；频道卡片切换开关会同步写回配置并刷新选择器。
 
 ## 2.6.5 — 安装不再被判失败，积分面板不再空白
 
