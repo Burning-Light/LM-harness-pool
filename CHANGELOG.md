@@ -1,6 +1,12 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.4 — 原有 2.6.5 基础上回移豆包渠道
+
+- 基线保持 v2.6.5，源码回移上游 2.7.0–2.7.3 的豆包渠道（`src/doubao-*` 共 16 个模块 + 客户端豆包面板），重新编译 `lib/`
+- 豆包功能：Chrome/Edge 浏览器扫码登录、`/dsh-xdpool/doubao/*` 路由（会话/额度/模型/活动）、模型选择器 Host Adapter、账号池与自动化
+- 保留 `2.6.5-lm.3` 的 6 处 WorkBuddy 指纹改动与 `LM-harness-pool` 显示名、`./locale/*` 导出
+- 未引入 2.6.6/2.6.7 及 3.x 的其它改动
 ## 2.6.5-lm.3 — 客户端指纹对齐 WorkBuddy 5.13.2 / CLI 2.185.0
 
 - `CLIENT_UA`：`CLI/2.63.2 CodeBuddy/2.63.2` → `CLI/2.185.0 CodeBuddy/2.185.0`

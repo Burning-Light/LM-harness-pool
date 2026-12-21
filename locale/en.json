@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "LM-harness-pool",
-    "description": "Self-maintained fork of XDTrees/dsh-xdpool (upstream v2.6.5)."
+    "description": "Self-maintained fork of XDTrees/dsh-xdpool (upstream v2.6.5) with the Doubao lane backported."
   }
 }

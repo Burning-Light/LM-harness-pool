@@ -1,8 +1,10 @@
 {
   "name": "dsh-xdpool",
   "displayName": "DSH XD Pool",
-  "description": "私有维护副本，基于 XDTrees/dsh-xdpool",
-  "version": "2.6.5-lm.3",
+  "description": "私有维护副本，基于 XDTrees/dsh-xdpool v2.6.5：回移豆包渠道（来自上游 2.7.0-2.7.3 豆包模块），保留 lm.3 指纹补丁。",
+  "version": "2.6.5-lm.4",
+  "license": "MIT",
+  "author": "XDTrees",
   "homepage": "https://github.com/Burning-Light/LM-harness-pool#readme",
   "bugs": {
     "url": "https://github.com/XDTrees/dsh-xdpool/issues"
