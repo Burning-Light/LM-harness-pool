@@ -31207,6 +31207,8 @@ var AccountPool = class {
   }
 };
 async function providerCatalogVisible(accountPool, provider) {
+  const hidden = globalThis.__xdpoolHiddenPackProviders;
+  if (Array.isArray(hidden) && hidden.includes(provider)) return false;
   if (!resolveHideWithoutAccountFlag(process.env.DSH_HIDE_MODELS_WITHOUT_ACCOUNT)) return true;
   if (accountPool === void 0) return true;
   if (typeof accountPool.hasLoggedInAccount !== "function") return true;
@@ -36348,7 +36350,13 @@ function positiveMaxTokens(value) {
 function registerBuddyLlm(ctx, options) {
   const product = options.product ?? CODEBUDDY;
   const adapter = new BuddyAdapter(options);
-  registerAdapterIdempotent(ctx.llm, [product.id], adapter);
+  // The host plugin serves buddy/workbuddy from its own XD Pool adapter so the
+  // model picker follows the card's saved per-region selection instead of the
+  // pack's stale per-provider blacklist. The adapter object is still returned
+  // for the card RPC and credential paths.
+  const owned = globalThis.__xdpoolOwnBuddyProviders === true &&
+    (product.id === "buddy" || product.id === "workbuddy");
+  if (!owned) registerAdapterIdempotent(ctx.llm, [product.id], adapter);
   return adapter;
 }
 

@@ -4495,6 +4495,15 @@ export interface Config {
   doubaoDisabledModels?: string[];
   /** Hide every Doubao model from the picker. */
   doubaoHideAllModels?: boolean;
+  /**
+   * Channel-pack providers whose models should stay out of the picker.
+   *
+   * The pack keeps historical sign-ins and its own per-provider blacklist, so a
+   * provider the user no longer considers active (e.g. codearts) could keep
+   * advertising newly added models even after the user turned all the old ones
+   * off. This list hides the whole provider group without deleting its account.
+   */
+  hiddenPackProviders?: string[];
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {
