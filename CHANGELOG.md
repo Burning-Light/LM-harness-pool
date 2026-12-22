@@ -1,6 +1,9 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.13 — 为原生渠道卡片补充宿主模型目录
+
+- 账号池中 Accio、百智云等未在 session 接口返回模型列表的原生渠道，卡片创建后通过宿主 /channels/models 异步补全模型列表，不再显示 0 个模型。
 ## 2.6.5-lm.12 — 修复插件直连渠道（Marvis / AStudio / Accio / MonkeyCode / 百智云 / AutoClaw）账号池不显示卡片
 
 - 账号池恢复加载并展示 8 个插件直连渠道的卡片：卡片账号列表、账号数、模型列表与余额改为读取各原生渠道的 `session` / `wallet` 路由，不再依赖渠道包的 `account.list` / `model.list` / `credits.balances` RPC。
