@@ -1,14 +1,11 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-## 2.6.5-lm.13 — 为原生渠道卡片补充宿主模型目录
+## 2.6.5-lm.13 — 修复插件直连渠道账号池卡片不显示
 
-- 账号池中 Accio、百智云等未在 session 接口返回模型列表的原生渠道，卡片创建后通过宿主 /channels/models 异步补全模型列表，不再显示 0 个模型。
-## 2.6.5-lm.12 — 修复插件直连渠道（Marvis / AStudio / Accio / MonkeyCode / 百智云 / AutoClaw）账号池不显示卡片
-
-- 账号池恢复加载并展示 8 个插件直连渠道的卡片：卡片账号列表、账号数、模型列表与余额改为读取各原生渠道的 `session` / `wallet` 路由，不再依赖渠道包的 `account.list` / `model.list` / `credits.balances` RPC。
+- 账号池恢复加载并展示 Marvis / AStudio / Accio / MonkeyCode 国内与国际 / 百智云 / AutoClaw 国际与国内 8 个插件直连渠道的卡片：卡片账号列表、账号数、模型列表与余额改为读取各原生渠道的 `session` / `wallet` 路由，不再依赖渠道包的 `account.list` / `model.list` / `credits.balances` RPC。
 - 原生渠道卡片支持刷新余额、刷新状态、移除账号，以及 AStudio / 百智云每日签到领取；隐藏不适用于直连渠道的停用与模型批量开关按钮。
-- Marvis 渠道卡片额度单位改为 `tokens`，AutoClaw 会话接口补充静态模型列表，避免卡片模型数为空。
+- Marvis 渠道卡片额度单位改为 `tokens`；AutoClaw 会话接口补充静态模型列表；Accio、百智云等未在 `session` 返回模型列表的原生渠道，卡片创建后通过宿主 `/channels/models` 异步补全模型目录。
 ## 2.6.5-lm.11 — 修复 Qoder/TRAE 换号、积分跟随所选渠道，并接入更多免费渠道
 
 - 渠道包升级到上游 3.5.6 内核（仅渠道包，不升级插件 3.x），带入 Qoder/TRAE 账号级失败轮换与业务码识别、TRAE 输出流换号修复（上游 PR #296 / #319），同时保留本 fork 的 `hiddenPackProviders` 与 WorkBuddy 自有适配器归属补丁。
