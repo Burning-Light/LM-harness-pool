@@ -1299,6 +1299,21 @@ var init_oauth = __esm({
 });
 
 // vendor/channel-pack/src/login.ts
+/**
+ * CodeArts 国际站主机名切换（issue #244）。
+ *
+ * 大陆站与国际站是两套完全独立的账号体系，包里所有华为端点都写死大陆字面量，
+ * 国际站账号在登录门户就被拒。这里按环境变量把主机名换成 ap-southeast-1；
+ * 未设置时逐字节保持现状（默认行为不变）。
+ * STS token 交换端点两站共享（magpie 实测），**刻意不改写**。
+ */
+function codeartsSiteHost(base) {
+  if (process.env.DSH_XDPOOL_CODEARTS_INTL !== "1") return base;
+  return base
+    .replace("snap-access.cn-north-4.myhuaweicloud.com", "snap-access.ap-southeast-1.myhuaweicloud.com")
+    .replace("codearts.huaweicloud.com", "codearts.ap-southeast-1.huaweicloud.com")
+    .replace("opengw.developer.huaweicloud.com", "opengw.ap-southeast-1.huaweicloud.com");
+}
 var login_exports = {};
 __export(login_exports, {
   CODEARTS_LOGIN_BASE: () => CODEARTS_LOGIN_BASE,
@@ -1629,7 +1644,7 @@ var init_login = __esm({
     init_oauth();
     CODEARTS_LOGIN_BASE = "https://devcloud.cn-north-4.huaweicloud.com/doer/redirect";
     HUAWEI_AUTH_BASE = "https://auth.huaweicloud.com/authui/login.html";
-    CREDENTIAL_ENDPOINT = "https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/login/ticket";
+    CREDENTIAL_ENDPOINT = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/login/ticket");
     PLUGIN_NAME = "snap_jetbrains";
     PLUGIN_VERSION = "26.3.3";
     CORS_HEADERS = {
@@ -1638,8 +1653,8 @@ var init_login = __esm({
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With",
       "Access-Control-Max-Age": "86400"
     };
-    PORTAL_AUTHORIZE_BASE = "https://codearts.huaweicloud.com/portal/authorize";
-    PORTAL_LOGIN_BASE = "https://codearts.huaweicloud.com/portal/login";
+    PORTAL_AUTHORIZE_BASE = codeartsSiteHost("https://codearts.huaweicloud.com/portal/authorize");
+    PORTAL_LOGIN_BASE = codeartsSiteHost("https://codearts.huaweicloud.com/portal/login");
     LOGIN_PLUGIN_NAME = "snap_AIIDE";
     LOGIN_PLUGIN_VERSION = "5.2.0";
     OAUTH_THEME = "2";
@@ -29545,22 +29560,26 @@ function sanitizeSelectionTouched(raw) {
 }
 function sanitizeAccounts(raw) {
   if (!Array.isArray(raw)) return [];
-  const accounts = [];
+  // [xdpool-local] issue #307: same credentialRef accumulated as duplicate rows
+  // (cred-* written back from synthetic orphans). Keep one row per ref, newest createdAt.
+  const byRef = /* @__PURE__ */ new Map();
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const candidate = entry;
     if (typeof candidate.id !== "string" || candidate.id.length === 0) continue;
     if (typeof candidate.provider !== "string" || candidate.provider.length === 0) continue;
     if (typeof candidate.credentialRef !== "string" || candidate.credentialRef.length === 0) continue;
-    accounts.push({
+    const normalized = {
       ...candidate,
       enabled: candidate.enabled !== false,
       refreshable: candidate.refreshable !== false,
       nickname: typeof candidate.nickname === "string" ? candidate.nickname : candidate.id,
       createdAt: typeof candidate.createdAt === "number" ? candidate.createdAt : Date.now()
-    });
+    };
+    const previous = byRef.get(normalized.credentialRef);
+    if (previous === void 0 || normalized.createdAt >= previous.createdAt) byRef.set(normalized.credentialRef, normalized);
   }
-  return accounts;
+  return [...byRef.values()];
 }
 var SettingsStore = class {
   constructor(scope) {
@@ -29938,6 +29957,106 @@ function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {
   }
   return earliest === void 0 ? void 0 : { resetAtMs: earliest, accountCount: accounts.length };
 }
+// [xdpool-local] issue #277: consume DSH_XDPOOL_CHANNEL_USAGE overrides and the
+// pool default written by the host's channel-usage pane. Missing override follows
+// the pool default exactly like the UI; unknown/malformed values degrade safely.
+var XDPOOL_CHANNEL_USAGE_STRATEGIES = /* @__PURE__ */ new Set(["priority", "round-robin", "balanced", "sticky", "expiry"]);
+var xdpoolRoundRobinCursor = /* @__PURE__ */ new Map();
+var xdpoolRoundRobinOrder = /* @__PURE__ */ new Map();
+var xdpoolStickyAccount = /* @__PURE__ */ new Map();
+function xdpoolChannelUsagePoolStrategy() {
+  const raw = process.env.DSH_XDPOOL_CHANNEL_USAGE_POOL;
+  return typeof raw === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(raw) ? raw : "priority";
+}
+function xdpoolChannelUsageStrategy(provider) {
+  const inherited = xdpoolChannelUsagePoolStrategy();
+  let parsed;
+  try {
+    parsed = JSON.parse(process.env.DSH_XDPOOL_CHANNEL_USAGE ?? "{}");
+  } catch {
+    return inherited;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return inherited;
+  const value = parsed[provider];
+  return typeof value === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(value) ? value : inherited;
+}
+function xdpoolCandidateExpiry(entry) {
+  const raw = entry?.expiresAt ?? entry?.expires_at;
+  const value = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
+  return Number.isFinite(value) && value > 0 ? value : Infinity;
+}
+function xdpoolRoundRobinPick(provider, candidates, poolOrder) {
+  const full = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of Array.isArray(poolOrder) ? poolOrder : []) {
+    if (typeof id === "string" && id !== "" && !seen.has(id)) {
+      seen.add(id);
+      full.push(id);
+    }
+  }
+  for (const entry of candidates) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      full.push(entry.id);
+    }
+  }
+  xdpoolRoundRobinOrder.set(provider, full);
+  const rank = new Map(full.map((id, index) => [id, index]));
+  const nextId = xdpoolRoundRobinCursor.get(provider);
+  const start = nextId === void 0 ? 0 : (rank.has(nextId) ? rank.get(nextId) : -1);
+  const size = full.length;
+  const ordered = candidates.map((entry, index) => {
+    const pos = rank.get(entry.id);
+    const distance = start < 0 || pos === void 0 ? index : (pos - start + size) % size;
+    return { entry, index, distance };
+  }).sort((a, b) => a.distance === b.distance ? a.index - b.index : a.distance - b.distance).map((row) => row.entry);
+  const chosen = ordered[0];
+  if (chosen !== void 0) {
+    const pos = rank.get(chosen.id);
+    if (pos !== void 0) xdpoolRoundRobinCursor.set(provider, full[(pos + 1) % size]);
+  }
+  return ordered;
+}
+function orderXdpoolCandidates(provider, candidates, poolOrder) {
+  const strategy = xdpoolChannelUsageStrategy(provider);
+  if (candidates.length === 0) return [];
+  if (strategy === "round-robin") return xdpoolRoundRobinPick(provider, candidates, poolOrder);
+  if (candidates.length <= 1 || strategy === "priority") return candidates.slice();
+  if (strategy === "balanced") {
+    const out = candidates.slice();
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+  if (strategy === "sticky") {
+    const last = xdpoolStickyAccount.get(provider);
+    const at = candidates.findIndex((entry) => entry.id === last);
+    return at > 0 ? [...candidates.slice(at), ...candidates.slice(0, at)] : candidates.slice();
+  }
+  if (strategy === "expiry") {
+    return candidates.map((entry, index) => ({ entry, index, expiry: xdpoolCandidateExpiry(entry) })).sort((a, b) => a.expiry === b.expiry ? a.index - b.index : a.expiry - b.expiry).map((row) => row.entry);
+  }
+  return candidates.slice();
+}
+function noteXdpoolChannelUsagePick(provider, accountId) {
+  const strategy = xdpoolChannelUsageStrategy(provider);
+  if (strategy === "sticky") {
+    xdpoolStickyAccount.set(provider, accountId);
+    return;
+  }
+  if (strategy === "round-robin") {
+    const order = xdpoolRoundRobinOrder.get(provider);
+    const at = order === void 0 ? -1 : order.indexOf(accountId);
+    if (at >= 0) xdpoolRoundRobinCursor.set(provider, order[(at + 1) % order.length]);
+  }
+}
+function resetXdpoolChannelUsageState() {
+  xdpoolRoundRobinCursor.clear();
+  xdpoolRoundRobinOrder.clear();
+  xdpoolStickyAccount.clear();
+}
 var AccountPool = class {
   constructor(ctx) {
     this.ctx = ctx;
@@ -30029,6 +30148,9 @@ var AccountPool = class {
   ensureLoaded() {
     if (this.loaded) return;
     this.loaded = true;
+    // Reloading invalidates the synthetic view as well as the persisted cache.
+    this.orphanCache = void 0;
+    this.orphanFingerprints = void 0;
     const state = this.store.load();
     if (state !== void 0) {
       this.cache = state.accounts;
@@ -30039,6 +30161,19 @@ var AccountPool = class {
       this.providerOrderCache = state.providerOrder ?? [];
     }
     this.loadLocks(state);
+  }
+  /**
+   * 读取账号列表前先确保合成孤儿缓存存在。
+   *
+   * updateAccount / removeAccount / writeAccounts 不再走 readAccounts，但仍必须看到
+   * 同一份合成视图；缓存被 ensureLoaded/replaceAll 失效后会在这里重新计算。
+   */
+  ensureOrphansLoaded() {
+    this.ensureLoaded();
+    if (this.orphanCache === void 0) {
+      this.orphanCache = this.collectOrphanAccounts();
+    }
+    return this.orphanCache;
   }
   /**
    * 载入锁定表：独立文档是权威；它**不存在**时才从 state.json 的镜像字段迁移。
@@ -30081,13 +30216,19 @@ var AccountPool = class {
      * document stays the source of truth for anything the user changed (enabled, limits, names),
      * and a synthesised row exists only to make the credential reachable.
      */
-    if (this.orphanCache === void 0) {
-      this.orphanCache = this.collectOrphanAccounts();
-    }
-    return this.orphanCache.length === 0 ? this.cache : [...this.cache, ...this.orphanCache];
+    const orphans = this.ensureOrphansLoaded();
+    return orphans.length === 0 ? this.cache : [...this.cache, ...orphans];
   }
   /** Cached result of {@link collectOrphanAccounts}; `undefined` means "not computed yet". */
   orphanCache = void 0;
+  /**
+   * In-memory source fingerprints for orphanCache rows (id -> provider/ref/credential digest).
+   *
+   * Never persisted and never copied onto returned account rows: it only lets a persisted
+   * write distinguish a still-identical credential (preserve in-memory metadata) from a
+   * takeover, deletion, rotated credential or unreadable source (start fresh).
+   */
+  orphanFingerprints = void 0;
   /**
    * Accounts that exist as credentials but not as pool rows.
    *
@@ -30096,10 +30237,13 @@ var AccountPool = class {
    */
   collectOrphanAccounts() {
     var out = [];
+    var fingerprints = new Map();
+    this.orphanFingerprints = fingerprints;
     try {
       var fs = require("node:fs");
       var os = require("node:os");
       var path = require("node:path");
+      var crypto = require("node:crypto");
       var home = process.env.DSH_HOME ?? path.join(os.homedir(), ".dsh");
       var file = path.join(home, ".credentials.yaml");
       var text;
@@ -30108,28 +30252,88 @@ var AccountPool = class {
       } catch {
         return out;
       }
-      var seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
-      var providers = /* @__PURE__ */ new Set(this.cache.map((a) => a.provider));
+      var parseYamlCredValue = (rawLine) => {
+        var colon = rawLine.indexOf(":");
+        if (colon < 0) return void 0;
+        var raw = rawLine.slice(colon + 1).trim();
+        if (raw === "") return void 0;
+        try {
+          if (raw.startsWith('"') && raw.endsWith('"')) raw = JSON.parse(raw);
+          else if (raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).replace(/''/g, "'");
+          var parsed = JSON.parse(raw);
+          return parsed !== null && typeof parsed === "object" ? parsed : void 0;
+        } catch {
+          return void 0;
+        }
+      };
+      var credByRef = /* @__PURE__ */ new Map();
       var lines = text.split(String.fromCharCode(10));
-      for (var i = 0; i < lines.length; i += 1) {
-        var match = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(lines[i]);
-        if (match === null) continue;
-        var ref = match[1];
+      for (var li = 0; li < lines.length; li += 1) {
+        var lm = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(lines[li]);
+        if (lm !== null) credByRef.set(lm[1], parseYamlCredValue(lines[li]));
+      }
+      var seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
+      var seenIds = new Set(this.cache.map((a) => a.id).filter(Boolean));
+      var providers = /* @__PURE__ */ new Set(this.cache.map((a) => a.provider));
+      // Track active user identities (uid / user_id / phone) already owned by REAL non-cred-* rows
+      // so revoked old sessions of the same user are NEVER resurrected as zombie cred-* accounts.
+      var ownedIdentitiesByProvider = /* @__PURE__ */ new Map();
+      for (var ci = 0; ci < this.cache.length; ci += 1) {
+        var existing = this.cache[ci];
+        if (!existing || typeof existing.id !== "string" || existing.id.startsWith("cred-")) continue;
+        var cObj = existing.credentialRef ? credByRef.get(existing.credentialRef) : void 0;
+        if (!cObj) continue;
+        var idSet = ownedIdentitiesByProvider.get(existing.provider);
+        if (!idSet) {
+          idSet = /* @__PURE__ */ new Set();
+          ownedIdentitiesByProvider.set(existing.provider, idSet);
+        }
+        for (var k of ["uid", "user_id", "userId", "phone"]) {
+          var v = typeof cObj[k] === "string" ? cObj[k].trim() : "";
+          if (v !== "") idSet.add(`${k}:${v}`);
+        }
+      }
+      for (var [ref, cObj] of credByRef.entries()) {
         var at = ref.indexOf("_ACCOUNT_");
         if (at <= 0 || seen.has(ref)) continue;
         var provider = ref.slice(0, at).toLowerCase();
-        // Only for providers this pool already knows about: a ref for a vendor the pack has no
-        // adapter for would produce a row nothing can serve.
         if (!providers.has(provider)) continue;
+        var synthId = "cred-" + ref.slice(at + 9).toLowerCase();
+        if (seenIds.has(synthId)) continue;
+        var ownedSet = ownedIdentitiesByProvider.get(provider);
+        if (ownedSet && cObj) {
+          var superseded = false;
+          for (var ik of ["uid", "user_id", "userId", "phone"]) {
+            var iv = typeof cObj[ik] === "string" ? cObj[ik].trim() : "";
+            if (iv !== "" && ownedSet.has(`${ik}:${iv}`)) {
+              superseded = true;
+              break;
+            }
+          }
+          if (superseded) continue;
+        }
+        var expRaw = cObj ? cObj.expires_at ?? cObj.expiresAt : void 0;
+        var expNum = typeof expRaw === "number" ? expRaw : typeof expRaw === "string" && /^\d+$/.test(expRaw) ? Number(expRaw) : Number.NaN;
+        var expiresAt = Number.isFinite(expNum) && expNum > 0 ? (expNum > 1e12 ? expNum : expNum * 1e3) : void 0;
+        var hasRefresh = Boolean(cObj && ((typeof cObj.refresh_token === "string" && cObj.refresh_token.length > 0) || (typeof cObj.refreshToken === "string" && cObj.refreshToken.length > 0)));
+        var nick = cObj && typeof cObj.phone === "string" && cObj.phone.trim() !== ""
+          ? cObj.phone.trim()
+          : cObj && typeof cObj.nickname === "string" && cObj.nickname.trim() !== ""
+            ? cObj.nickname.trim()
+            : provider + " account";
         seen.add(ref);
+        seenIds.add(synthId);
+        var sourceDigest = crypto.createHash("sha256").update(JSON.stringify(cObj ?? null)).digest("hex");
+        fingerprints.set(synthId, { provider, credentialRef: ref, source: sourceDigest });
         out.push({
-          id: "cred-" + ref.slice(at + 9).toLowerCase(),
+          id: synthId,
           provider,
           credentialRef: ref,
           enabled: true,
-          refreshable: false,
-          nickname: provider + " account",
-          createdAt: 0
+          refreshable: hasRefresh,
+          nickname: nick,
+          createdAt: 0,
+          ...expiresAt === void 0 ? {} : { expiresAt }
         });
       }
     } catch {
@@ -30199,9 +30403,79 @@ var AccountPool = class {
    * **必须连同黑名单一起写回**：两种后端都是整体写入，
    * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
    */
-  async writeAccounts(accounts) {
+  async writeAccounts(accounts, options = {}) {
+    const previousOrphans = Array.isArray(this.orphanCache) ? this.orphanCache.slice() : void 0;
+    const previousFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
+    const orphans = this.ensureOrphansLoaded();
+    // [xdpool-local] issue #307: readAccounts() merges synthetic cred-* orphans that are not
+    // persisted rows. Mutators that started from readAccounts() then wrote the whole merged
+    // array back, duplicating orphans into state.json on every login/refresh. Never persist a
+    // synthetic row; reflect its in-memory updates (rate limits etc.) back into orphanCache.
+    const syntheticUpdates = new Map();
+    if (orphans.length > 0) {
+      const persistedIds = new Set((this.cache ?? []).map((entry) => entry.id));
+      const syntheticIds = new Set(orphans.map((entry) => entry.id));
+      for (const row of accounts) {
+        if (syntheticIds.has(row.id) && !persistedIds.has(row.id)) syntheticUpdates.set(row.id, row);
+      }
+      for (const [id, row] of syntheticUpdates) {
+        const oi = orphans.findIndex((entry) => entry.id === id);
+        if (oi !== -1) orphans[oi] = row;
+      }
+      accounts = accounts.filter((entry) => !syntheticIds.has(entry.id) || persistedIds.has(entry.id));
+    }
+    /**
+     * [xdpool-local] 空表保护 —— issue #200。
+     *
+     * 升级/重装期间出现过「账号表被空快照覆盖、且没有 .bak」的报告：用户的账号
+     * 在界面上全部消失。用空表覆盖一张非空表几乎总是故障（读失败、并发写、装包时
+     * 的空状态），不是用户意图 —— 逐个删号走 removeAccount，那条路径显式允许清空。
+     * 真要一次性重置可设 DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS=1。
+     */
+    const empty = Array.isArray(accounts) && accounts.length === 0
+    const hadRows = Array.isArray(this.cache) && this.cache.length > 0
+    const forced = typeof process !== 'undefined' && process.env.DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS === '1'
+    if (empty && hadRows && options.allowEmpty !== true && !forced) {
+      this.ctx.logger?.warn?.(
+        '[channel-pack] 拒绝用空账号表覆盖现有 ' + this.cache.length
+        + ' 个账号（疑似升级/重装时的空快照）；逐个删除可正常清空，'
+        + '强制重置请设 DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS=1'
+      )
+      return
+    }
     this.cache = accounts;
     this.loaded = true;
+    // Persisted rows just changed: rebuild the synthetic view from the new cache and current
+    // credentials. Inherit old in-memory metadata ONLY when the fresh synthetic still has the
+    // same id/provider/ref and the same credential source digest. A real-account takeover,
+    // deletion, credential rotation or unreadable source therefore starts from fresh defaults.
+    this.orphanCache = this.collectOrphanAccounts();
+    const freshFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
+    const retainedIds = new Set();
+    if (Array.isArray(previousOrphans) && previousFingerprints !== void 0 && freshFingerprints !== void 0) {
+      const previousById = new Map(previousOrphans.map((row) => [row.id, row]));
+      for (let i = 0; i < this.orphanCache.length; i += 1) {
+        const fresh = this.orphanCache[i];
+        const before = previousById.get(fresh.id);
+        const oldSource = previousFingerprints.get(fresh.id);
+        const newSource = freshFingerprints.get(fresh.id);
+        if (before === void 0 || oldSource === void 0 || newSource === void 0) continue;
+        if (before.id !== fresh.id || before.provider !== fresh.provider || before.credentialRef !== fresh.credentialRef) continue;
+        if (oldSource.provider !== fresh.provider || oldSource.credentialRef !== fresh.credentialRef) continue;
+        if (newSource.provider !== fresh.provider || newSource.credentialRef !== fresh.credentialRef) continue;
+        if (oldSource.source !== newSource.source) continue;
+        this.orphanCache[i] = { ...fresh, ...before };
+        retainedIds.add(fresh.id);
+      }
+    }
+    for (const [id, row] of syntheticUpdates) {
+      const oi = this.orphanCache.findIndex((entry) => entry.id === id);
+      if (oi === -1) continue;
+      // With tracked sources, never apply a mutation computed against a now-changed/removed
+      // orphan. Legacy test doubles without fingerprint state keep the direct-update contract.
+      if (previousFingerprints !== void 0 && !retainedIds.has(id)) continue;
+      this.orphanCache[oi] = row;
+    }
     if (this.store.kind === "memory") {
       this.ctx.logger?.warn?.("[channel-pack] \u65E0\u6301\u4E45\u5316\u540E\u7AEF\uFF0C\u8D26\u53F7\u53D8\u66F4\u672A\u843D\u76D8");
       return;
@@ -30644,27 +30918,75 @@ var AccountPool = class {
   }
   /** 添加新账号（登录成功后调用） */
   async addAccount(entry) {
-    const accounts = [...this.readAccounts(), entry];
+    const orphans = this.ensureOrphansLoaded();
+    const accounts = this.cache.slice();
+    const entryRef = typeof entry?.credentialRef === "string" ? entry.credentialRef : "";
+    const entryId = typeof entry?.id === "string" ? entry.id : "";
+    // [xdpool-local] issue #307: merge by id/credentialRef instead of appending a duplicate.
+    const idx = accounts.findIndex((a) => a.id === entry.id || entryRef !== "" && a.credentialRef === entryRef);
+    if (idx !== -1) {
+      accounts[idx] = { ...accounts[idx], ...entry, id: accounts[idx].id };
+    } else {
+      // A real login may reuse a synthetic row's id or ref. Remove that in-memory stand-in
+      // before persisting so the real row is written with its own id, never filtered as orphan.
+      if (orphans.length > 0) {
+        this.orphanCache = orphans.filter((orphan) => orphan.id !== entryId
+          && (entryRef === "" || orphan.credentialRef !== entryRef));
+      }
+      accounts.push(entry);
+    }
     await this.writeAccounts(accounts);
   }
   /** 更新账号部分字段 */
   async updateAccount(id, patch) {
-    const accounts = this.readAccounts();
+    const orphans = this.ensureOrphansLoaded();
+    const accounts = this.cache;
     const idx = accounts.findIndex((a) => a.id === id);
-    if (idx === -1) throw new Error(`Account ${id} not found`);
+    if (idx === -1) {
+      // [xdpool-local] issue #307: synthetic orphans are not pool-document rows; keep their
+      // metadata updates in memory only instead of materialising them into state.json.
+      const oi = orphans.findIndex((a) => a.id === id);
+      if (oi !== -1) {
+        orphans[oi] = { ...orphans[oi], ...patch };
+        return;
+      }
+      throw new Error('Account ' + id + ' not found');
+    }
     const next = [...accounts];
     next[idx] = { ...next[idx], ...patch };
     await this.writeAccounts(next);
   }
   /** 删除账号（同时清理凭据） */
   async removeAccount(id) {
-    const entry = this.readAccounts().find((a) => a.id === id);
+    this.ensureOrphansLoaded();
+    const persistedEntry = this.cache.find((a) => a.id === id);
+    const orphanEntry = persistedEntry === void 0
+      ? this.orphanCache.find((a) => a.id === id)
+      : void 0;
+    const entry = persistedEntry ?? orphanEntry;
     if (!entry) return;
-    try {
-      await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
-    } catch {
+    const entryRef = typeof entry.credentialRef === "string" ? entry.credentialRef : "";
+    // A stale synthetic row may share its ref with a real persisted account. Deleting the
+    // stand-in must never unset the credential the real login is using.
+    const backedByReal = persistedEntry === void 0 && entryRef !== ""
+      && this.cache.some((a) => a.credentialRef === entryRef);
+    if (!backedByReal) {
+      try {
+        await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
+      } catch {
+      }
     }
-    await this.writeAccounts(this.readAccounts().filter((a) => a.id !== id));
+    if (orphanEntry !== void 0) {
+      if (backedByReal) this.orphanCache = this.collectOrphanAccounts();
+      else {
+        this.orphanCache = this.orphanCache.filter((a) => a.id !== id);
+        if (this.orphanFingerprints instanceof Map) this.orphanFingerprints.delete(id);
+      }
+    }
+    // [xdpool-local] issue #307: only persisted rows are written back (synthetic orphans never are).
+    if (persistedEntry !== void 0) {
+      await this.writeAccounts(this.cache.filter((a) => a.id !== id), { allowEmpty: true });
+    }
   }
   /**
    * 重排某 provider 下账号的顺序（Channel Pack 拖拽排序）。
@@ -30962,8 +31284,10 @@ var AccountPool = class {
       return resetAt === void 0 || resetAt === 0 || Date.now() >= resetAt;
     });
     if (candidates.length === 0) return null;
+    const xdpoolPoolOrder = this.readAccounts().filter((a) => a.provider === provider).map((a) => a.id);
+    const orderedCandidates = orderXdpoolCandidates(provider, candidates, xdpoolPoolOrder);
     const failures = [];
-    for (const entry of candidates) {
+    for (const entry of orderedCandidates) {
       let resolved;
       try {
         resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef));
@@ -30982,6 +31306,7 @@ var AccountPool = class {
             `[channel-pack] ${failures.length} \u4E2A ${provider} \u8D26\u53F7\u4E0D\u53EF\u7528\uFF0C\u5DF2\u8DF3\u8FC7\uFF1A${failures.join("; ")}`
           );
         }
+        noteXdpoolChannelUsagePick(provider, entry.id);
         return { entry, credential };
       } catch (error) {
         failures.push(`${entry.id}: \u51ED\u636E JSON \u635F\u574F (${String(error)})`);
@@ -31202,6 +31527,8 @@ var AccountPool = class {
     if (permanentLocks !== void 0) {
       this.permanentLockCache = sanitizePermanentLocks(permanentLocks);
     }
+    this.orphanCache = void 0;
+    this.orphanFingerprints = void 0;
     this.loaded = true;
     await this.persistLocks();
   }
@@ -31237,7 +31564,9 @@ var REMOTE_CATALOG_TTL_MS = 6e5;
 var REMOTE_CATALOG_STAMP = new WeakMap();
 function remoteModelsStale(owner) {
   if (owner.remoteModels === void 0) return true;
-  var override = Number(process.env.DSH_XDPOOL_CATALOG_TTL_MS ?? "");
+  // #281-A: unset/blank means default; an explicit "0" still expires immediately.
+  var raw = process.env.DSH_XDPOOL_CATALOG_TTL_MS;
+  var override = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
   var ttl = Number.isFinite(override) && override >= 0 ? override : REMOTE_CATALOG_TTL_MS;
   var now = Date.now();
   var stamp = REMOTE_CATALOG_STAMP.get(owner);
@@ -31322,6 +31651,46 @@ function nextUtc8DayStartMs(nowMs = Date.now()) {
 }
 function looksLikeBillingError(text) {
   return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error/i.test(text);
+}
+// [xdpool-local] issue #271: 「无订阅/无权限」业务码（112）同样是账号级失败。
+// 加密推理通道的 HTTP 层恒为 200，真实结果（statusCodeValue=403 + 业务 code=112）
+// 藏在 SSE 信封 body JSON 里；旧判定只认 110 与明文 billing 文案，112 会被包成
+// 一句 provider_error/model_error 直接抛给会话，不触发换号。
+var QODER_NO_SUBSCRIPTION_BUSINESS_CODE = "112";
+function isNoSubscriptionBusinessCode(code) {
+  return code === QODER_NO_SUBSCRIPTION_BUSINESS_CODE || code === Number(QODER_NO_SUBSCRIPTION_BUSINESS_CODE);
+}
+function isQoderAccountLevelBusinessCode(code) {
+  return isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code);
+}
+// [xdpool-local] issue #271: 从（可能是 JSON 的）错误正文提取业务码，供 HTTP
+// 层判定使用 —— 明文 403 的响应体直接带 code=112；加密通道的非 200 响应体
+// 则可能是 SSE 信封（业务码在 body 字符串/对象里）。
+function qoderBusinessCodeOf(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return void 0;
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return void 0;
+  if (data.code !== void 0) return String(data.code);
+  if (data.body === void 0) return void 0;
+  let inner = data.body;
+  if (typeof inner === "string") {
+    try {
+      inner = JSON.parse(inner);
+    } catch {
+      return void 0;
+    }
+  }
+  if (inner === null || typeof inner !== "object" || Array.isArray(inner)) return void 0;
+  return inner.code === void 0 ? void 0 : String(inner.code);
+}
+// [xdpool-local] issue #271: 换号全部失败时列出已试账号与各自原因。
+function qoderRotateFailureSuffix(notes) {
+  if (notes.length === 0) return "";
+  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
 }
 var QUEUE_MAX_DELAY_MS = 1e4;
 var QUEUE_MAX_ATTEMPTS = 180;
@@ -31435,8 +31804,8 @@ ${canonicalHash}`;
 }
 
 // vendor/channel-pack/src/models.ts
-var OPENGW_GATEWAY_CONFIG_URL = "https://opengw.developer.huaweicloud.com/api/v1/gateway/config";
-var SNAP_MODEL_BUILTIN_URL = "https://snap-access.cn-north-4.myhuaweicloud.com/v1/model/builtin";
+var OPENGW_GATEWAY_CONFIG_URL = codeartsSiteHost("https://opengw.developer.huaweicloud.com/api/v1/gateway/config");
+var SNAP_MODEL_BUILTIN_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/v1/model/builtin");
 var CODEARTS_MODELS_CACHE_FILENAME = "codearts_models.json";
 var CODEARTS_BENEFIT_CACHE_FILENAME = "codearts_benefit_models.json";
 var CODEARTS_BENEFIT_FALLBACK = ["glm-5.3-flash", "deepseek-v4.1-flash"];
@@ -31445,12 +31814,16 @@ var MODEL_REFRESH_INTERVAL_MS = 2 * 36e5;
 var memoryCache;
 var benefitMemoryCache;
 function normalizeModelId(id) {
-  if (id.length > 5) {
-    const suffix = id.slice(-5);
-    if (suffix.startsWith("-") && /^\d{4}$/.test(suffix.slice(1))) {
-      return id.slice(0, -5);
-    }
-  }
+  // Do NOT strip the trailing -NNNN build tag.
+  //
+  // The gateway publishes `deepseek-v4.1-flash-1017` and grants the account the
+  // SAME id. Stripping "-1017" produced `deepseek-v4.1-flash`, which the gateway
+  // rejects with TM.000010051 ("您当前无权调用该模型") — a message that reads like
+  // a broken credential while the credential is perfectly valid. Measured against
+  // the live endpoint: bare `deepseek-v4.1-flash` → TM.000010051,
+  // `deepseek-v4.1-flash-1017` → HTTP 200. Every other builtin id (GLM-5.2,
+  // glm-5.3, kimi-k3, speed, ...) carries no such suffix, so returning the raw id
+  // is correct for the whole catalogue.
   return id;
 }
 function parseModelInfo(m, seen) {
@@ -31462,7 +31835,23 @@ function parseModelInfo(m, seen) {
   const name2 = typeof rawName === "string" && rawName.length > 0 ? normalizeModelId(rawName) : id;
   if (seen.has(id)) return void 0;
   seen.add(id);
-  return { id, name: name2 };
+  // Keep the capacity the gateway actually publishes.
+  //
+  // The builtin catalogue already answers `context_window` and `max_tokens` per
+  // model (deepseek-v4.1-flash-1017 → 1048576/65536, openpangu-2.1-pro →
+  // 524288/65535, kimi-k3 → 1048576/65536, ...), but this function used to
+  // discard them and the adapter fell back to a hand-maintained table listing
+  // only 9 ids. Any model missing from that table resolved with no contextWindow
+  // at all, and the host's compaction planner then refused the switch with
+  // "no context capacity for codearts/<model>". Prefer the vendor number; the
+  // static table stays as the offline fallback.
+  const out = { id, name: name2 };
+  const cw = Number(m["context_window"]);
+  if (Number.isFinite(cw) && cw > 0) out.contextWindow = cw;
+  const mt = Number(m["max_tokens"]);
+  if (Number.isFinite(mt) && mt > 0) out.maxTokens = mt;
+  if (typeof m["supports_images"] === "boolean") out.supportsImages = m["supports_images"];
+  return out;
 }
 function extractJsonArray(text, path2) {
   try {
@@ -31513,7 +31902,13 @@ async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
           const rawId = typeof entry["model_id"] === "string" ? entry["model_id"] : "";
           const mi = parseModelInfo(entry, seen);
           if (mi) {
-            if (rawId.length > 0 && normalizeModelId(rawId) === rawId) benefitIds.push(mi.id);
+            // The original test was `normalizeModelId(rawId) === rawId`, i.e.
+            // "this id carried no -NNNN build tag after normalisation". Now that
+            // normalizeModelId is a pass-through, that test is always true and
+            // every gateway model would be filed as a benefit model. Ask the
+            // question the code actually means instead.
+            const hasBuildTag = /-\d{4}$/u.test(rawId);
+            if (rawId.length > 0 && !hasBuildTag) benefitIds.push(mi.id);
             models.push(mi);
           }
         }
@@ -32790,6 +33185,22 @@ async function* recordThroughStream(openStream, meta) {
   }
 }
 function registerAdapterIdempotent(llm, providers, adapter, warn) {
+  /**
+   * [xdpool-local] lane 让位 —— issue #201。
+   *
+   * buddy / workbuddy 两条 lane 有两条注册来源：本插件注册 xdpool / xdpool-global，
+   * pack 注册 buddy / workbuddy。两边都注册时，选择器里 WorkBuddy 国内版/国际版
+   * 各出现两次。插件在 mount 时按「自己池里有没有账号」写
+   * DSH_XDPOOL_OWNS_POOL_LANES：有账号就让位，没账号删掉变量让 pack 继续提供目录。
+   */
+  const owned = (typeof process === 'undefined' ? '' : process.env.DSH_XDPOOL_OWNS_POOL_LANES ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id !== '')
+  if (owned.length > 0 && providers.length > 0 && providers.every((id) => owned.includes(id))) {
+    warn?.('[llm-register] ' + providers.join(', ') + ' 由 dsh-xdpool 自己服务，pack 跳过注册')
+    return void 0
+  }
   let target = wrapAdapterWithTokenLedger(providers, adapter);
   if (typeof adapter === "object" && adapter !== null) {
     try {
@@ -32810,7 +33221,7 @@ function registerAdapterIdempotent(llm, providers, adapter, warn) {
 }
 
 // vendor/channel-pack/src/llm-adapter.ts
-var CHAT_API_BASE = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2";
+var CHAT_API_BASE = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/api/v2");
 var PROVIDER = "codearts";
 var BENEFIT_NOT_FOUND_CODE = "BENEFIT_NOT_FOUND";
 var CODEARTS_BENEFIT_NOT_FOUND_ERROR_CODE = "InferHub.4004.200";
@@ -32871,20 +33282,43 @@ var IMAGE_MODELS = /* @__PURE__ */ new Set([
   "deepseek-v4.1-flash",
   "kimi-k2.6-vl"
 ]);
-/** Window for one id, or undefined when this channel publishes none. */
-function contextWindowFor(model) {
-  return CONTEXT_WINDOWS.get(String(model).toLowerCase());
+/**
+ * Window for one id.
+ *
+ * Order of truth:
+ *   1. the value the gateway published for THIS id (`remote`),
+ *   2. exact match in the static table,
+ *   3. the base id's entry when this id carries a -NNNN build tag.
+ *
+ * The build tag is a release pointer, not a different model: it changes which
+ * build answers, not how much it can hold. Without step 3 a tagged id resolved
+ * with no window at all and the host refused to switch models.
+ */
+function contextWindowFor(model, remote) {
+  const fromRemote = Number(remote);
+  if (Number.isFinite(fromRemote) && fromRemote > 0) return fromRemote;
+  var key = String(model).toLowerCase();
+  var exact = CONTEXT_WINDOWS.get(key);
+  if (exact !== void 0) return exact;
+  var base = key.replace(/-\d{4}$/u, "");
+  return base === key ? void 0 : CONTEXT_WINDOWS.get(base);
 }
 /** Input modalities for one id; text is the floor every model here meets. */
-function modalitiesFor(model) {
-  return IMAGE_MODELS.has(String(model).toLowerCase()) ? ["text", "image"] : ["text"];
+function modalitiesFor(model, remoteSupportsImages) {
+  if (remoteSupportsImages === false) return ["text"];
+  if (remoteSupportsImages === true) return ["text", "image"];
+  var key = String(model).toLowerCase();
+  if (IMAGE_MODELS.has(key)) return ["text", "image"];
+  // same base-id fallback as contextWindowFor
+  var base = key.replace(/-\d{4}$/u, "");
+  return base !== key && IMAGE_MODELS.has(base) ? ["text", "image"] : ["text"];
 }
 function contentToText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-function serializeMessages(messages) {
+async function serializeMessages(messages, readImage) {
   const normalized = normalizeHarnessMessages(messages);
   const wire = [];
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
@@ -32919,13 +33353,37 @@ function serializeMessages(messages) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
+    const images = content.filter((block) => block?.type === "image");
+    if (images.length > 0) {
+      if (typeof readImage !== "function") throw new Error("codearts: image attachment bridge is unavailable");
+      const parts = [];
+      let imageBytes = 0;
+      for (const block of content) {
+        if (block.type === "text") parts.push({ type: "text", text: String(block.text) });
+        if (block.type !== "image") continue;
+        const image = await readImage(block.attachment);
+        if (!image?.data?.length || !/^image\/(png|jpeg|webp|gif)$/.test(image.mediaType)) {
+          throw new Error("codearts: invalid image attachment");
+        }
+        imageBytes += image.data.length;
+        if (imageBytes > 20971520) throw new Error("codearts: image attachment budget exceeded");
+        parts.push({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}` } });
+      }
+      wire.push({ role: "user", content: parts });
+    } else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
+      // [xdpool-local] issue #270: 上游残留分支引用了两个从未声明的标识符
+      // （`imageUrls` 与根本不存在的 `codeArtsContentParts`）—— 本适配器没有
+      // id→URL 映射（用户消息图片按块内联读图），该分支不可达；但 ESM 严格
+      // 模式下只要历史里有 tool-result 块就会先抛
+      // `ReferenceError: imageUrls is not defined`，整个渠道不可用。
+      // 工具结果一律回退纯文本（与无图时行为一致）。
+      const resultText = contentToText(result.content) || "(no output)";
       wire.push({
         role: "tool",
         tool_call_id: String(result.toolCallId),
-        content: contentToText(result.content) || "(no output)"
+        content: resultText
       });
     }
   }
@@ -32959,7 +33417,7 @@ function buildDsmlSystemPrompt(tools) {
     toolJson
   ].join("\n");
 }
-var QUEUE_STATUS_BASE = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/queue/status";
+var QUEUE_STATUS_BASE = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/queue/status");
 var QUEUE_RETRY_DELAY_MS = 1e4;
 var QUEUE_MAX_ATTEMPTS2 = 180;
 function resolveFirstTokenTimeoutMs() {
@@ -33030,7 +33488,21 @@ function isSseQueueErrorCode(code) {
   return code === "TM.00001041" || /81111|TPM|(^|[^0-9])429([^0-9]|$)|rate.?limit|too many requests|排队|限流/i.test(code);
 }
 function isSseQuotaExhaustedErrorCode(code, message2) {
-  return code.includes("4291") || /insufficient[\s_-]+quota/i.test(message2);
+  // [xdpool-local] 额度耗尽也是一种「额度耗尽」—— issue #192.
+  //
+  // 这段只认 `4291` 和英文 `insufficient quota`，而 CodeArts 的积分耗尽长这样：
+  //
+  //   HTTP 400  {"error_code":"TM.00001050","error_msg":"您的积分已耗尽，请关注活动积分领取活动或者[升级套餐]"}
+  //
+  // 它一条都不命中，于是 400 被当成普通请求失败：账号不进冷却、轮转继续选它，
+  // 用户看到的是「同一条消息重发几次才成功」，界面只说 Failed to fetch。而这一
+  // 分支下面本来就有完整处理 —— 冷却到次日 UTC+8（updateModelRateLimit）、换下一个
+  // 账号、全池都耗尽才抛 QUOTA_EXCEEDED。缺的只是把码认出来。
+  //
+  // 中文提示一并匹配：CodeArts 的 error_code 有时为空而文案稳定。
+  return code.includes("4291")
+    || code.includes("TM.00001050")
+    || /insufficient[\s_-]+quota|\u79ef\u5206\u5df2\u8017\u5c3d|\u79ef\u5206\u4e0d\u8db3/i.test(message2);
 }
 function errorDetail(body) {
   try {
@@ -33367,7 +33839,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
    */
   listAllModels() {
     const source = this.remoteModels ?? DEFAULT_MODELS.map((id) => ({ id, name: id }));
-    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ id: m.id, name: m.name }));
+    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ ...m }));
   }
   async listModels(_provider) {
     if (!await providerCatalogVisible(this.options.accountPool, PROVIDER)) return [];
@@ -33376,13 +33848,13 @@ var CodeArtsAdapter = class extends LlmAdapter {
     const disabled = this.options.accountPool?.disabledModelsFor(PROVIDER);
     const listed = disabled === void 0 || disabled.size === 0 ? visible : visible.filter((m) => !disabled.has(m.id));
     return listed.map((m) => {
-      const contextWindow = contextWindowFor(m.id);
+      const contextWindow = contextWindowFor(m.id, m.contextWindow);
       return {
         provider: PROVIDER,
         id: m.id,
         name: m.name,
-        inputModalities: modalitiesFor(m.id),
-        maxTokens: CODEARTS_MAX_OUTPUT_TOKENS,
+        inputModalities: modalitiesFor(m.id, m.supportsImages),
+        maxTokens: Math.min(m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
         ...contextWindow === void 0 ? {} : { contextWindow }
       };
     });
@@ -33391,15 +33863,15 @@ var CodeArtsAdapter = class extends LlmAdapter {
     await this.ensureRemoteModels();
     const remoteModel = this.remoteModels?.find((m) => m.id === model);
     const name2 = remoteModel?.name ?? model;
-    const contextWindow = contextWindowFor(model);
+    const contextWindow = contextWindowFor(model, remoteModel?.contextWindow);
     const resolved = {
       provider,
       id: model,
       name: name2,
-      inputModalities: modalitiesFor(model),
+      inputModalities: modalitiesFor(model, remoteModel?.supportsImages),
       // catalogFactsFor() forwards this as fact.maxTokens; without it the host
       // has no way to learn the ceiling and passes its own catalog value through.
-      defaultMaxTokens: CODEARTS_MAX_OUTPUT_TOKENS
+      defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
     resolved.reasoning = {
@@ -33438,7 +33910,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    const messages = serializeMessages(options.messages);
+    const messages = await serializeMessages(options.messages, this.options.readImage);
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
@@ -33486,7 +33958,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       // 因此这是上限而不只是默认值：调用方传来的更大值（宿主模型目录里别的
       // provider 带 384000）会被原样发出并触发 INVALID_REQUEST，必须收回；
       // 调用方主动设的较小值保留。
-      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
+      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),
       ...wireTools !== void 0 && wireTools.length > 0 ? { tools: wireTools } : {}
     });
     const url = `${CHAT_API_BASE}/chat/completions`;
@@ -38248,6 +38720,59 @@ function innerTextOf(payload) {
   if (envelope.body === void 0) return null;
   return typeof envelope.body === "string" ? envelope.body : JSON.stringify(envelope.body);
 }
+// [xdpool-local] issue #271: 加密通道的真实状态码在**外层信封**（`statusCodeValue`），
+// 不在 body 里。旧流程只取 body 改写，403 随信封一起被丢掉，换号判定就只看得见
+// HTTP 200。这里把外层状态码读出来，改写后的帧继续携带它。
+function envelopeStatusOf(payload) {
+  let envelope;
+  try {
+    envelope = JSON.parse(payload);
+  } catch {
+    return void 0;
+  }
+  if (envelope === null || typeof envelope !== "object" || Array.isArray(envelope)) return void 0;
+  const raw = envelope.statusCodeValue;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return void 0;
+}
+// [xdpool-local] issue #271: 把信封内的错误体统一改写成「一行、带 type=model_error、
+// 保留业务 code 与外层状态码」的帧。transform 与 flush（无尾随换行的最后一帧）共用，
+// 否则尾帧里的 112 会以原始 body 漏过判定。
+function qoderErrorFrame(inner, envelopeStatus) {
+  let code;
+  let message2 = inner;
+  let pricingUrl;
+  let hasMessage = false;
+  try {
+    const probe = JSON.parse(inner);
+    if (typeof probe?.pricingUrl === "string") pricingUrl = probe.pricingUrl;
+    hasMessage = typeof probe?.message === "string";
+  } catch {
+  }
+  try {
+    const parsed = JSON.parse(inner);
+    if (parsed.code !== void 0) code = parsed.code;
+    if (typeof parsed.message === "string") message2 = parsed.message;
+  } catch {
+  }
+  const quotaRefusal = pricingUrl !== void 0 && !hasMessage;
+  return JSON.stringify({
+    ...quotaRefusal ? {
+      code: QUOTA_EXCEEDED_CODE,
+      message: "qoder: out of quota — upstream pointed at its pricing page",
+      detail: pricingUrl
+    } : {
+      ...code === void 0 ? {} : { code },
+      message: message2
+    },
+    type: "model_error",
+    ...envelopeStatus === void 0 ? {} : { statusCodeValue: envelopeStatus }
+  });
+}
 function classifyInner(inner) {
   const trimmed = inner.trim();
   if (trimmed.length === 0) return "heartbeat";
@@ -38305,8 +38830,6 @@ function unwrapQoderEnvelopeStream(response, label) {
         }
         if (classifyInner(inner) === "heartbeat") continue;
         if (classifyInner(inner) === "error") {
-          let code;
-          let message2 = inner;
           // [xdpool-local] benefitNotFound / pricingUrl — see
           // tools/patch-pack-error-kinds.mjs
           //
@@ -38315,32 +38838,10 @@ function unwrapQoderEnvelopeStream(response, label) {
           // fallback (message2 = the whole inner JSON) showed the user a bare URL
           // next to "(112/model_error)", saying nothing about quota (#118). The
           // URL moves to detail so it stays diagnosable.
-          let pricingUrl;
-          let hasMessage = false;
-          try {
-            const probe = JSON.parse(inner);
-            if (typeof probe?.pricingUrl === "string") pricingUrl = probe.pricingUrl;
-            hasMessage = typeof probe?.message === "string";
-          } catch {
-          }
-          try {
-            const parsed = JSON.parse(inner);
-            if (parsed.code !== void 0) code = parsed.code;
-            if (typeof parsed.message === "string") message2 = parsed.message;
-          } catch {
-          }
-          const quotaRefusal = pricingUrl !== void 0 && !hasMessage;
+          // [xdpool-local] issue #271: 改写同时保留外层 statusCodeValue，并抽成
+          // `qoderErrorFrame` 供尾帧路径复用。
           controller.enqueue(
-            encoder2.encode(`data: ${JSON.stringify(quotaRefusal ? {
-              code: QUOTA_EXCEEDED_CODE,
-              message: "qoder: out of quota — upstream pointed at its pricing page",
-              detail: pricingUrl,
-              type: "model_error"
-            } : {
-              ...code === void 0 ? {} : { code },
-              message: message2,
-              type: "model_error"
-            })}
+            encoder2.encode(`data: ${qoderErrorFrame(inner, envelopeStatusOf(payload))}
 `)
           );
           continue;
@@ -38351,13 +38852,22 @@ function unwrapQoderEnvelopeStream(response, label) {
     },
     flush(controller) {
       const rest = buffer.trim();
-      if (rest.length > 0) {
-        const inner = rest.startsWith("data:") ? innerTextOf(rest.slice(5).trim()) : null;
-        if (inner !== null && classifyInner(inner) !== "heartbeat") {
-          controller.enqueue(encoder2.encode(`data: ${inner}
-`));
-        }
+      if (rest.length === 0) return;
+      const payload = rest.startsWith("data:") ? rest.slice(5).trim() : null;
+      if (payload === null) return;
+      if (payload === "[DONE]") {
+        controller.enqueue(encoder2.encode("data: [DONE]\n"));
+        return;
       }
+      const inner = innerTextOf(payload);
+      if (inner === null) return;
+      const kind = classifyInner(inner);
+      if (kind === "heartbeat") return;
+      // [xdpool-local] issue #271: 尾帧同样要走错误改写 —— 上游把 112 放在
+      // 最后一帧且不带换行时，旧实现把原始 body 直接放行，换号判定看不到业务码。
+      const out = kind === "error" ? qoderErrorFrame(inner, envelopeStatusOf(payload)) : inner;
+      controller.enqueue(encoder2.encode(`data: ${out}
+`));
     }
   });
   return new Response(upstream.pipeThrough(transform), {
@@ -38936,11 +39446,15 @@ async function* consumeOpenAiSse(response, options, config) {
               }
             );
           }
-          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message)) {
+          // [xdpool-local] issue #271: qoder 的 112（无订阅）与信封改写的
+          // QUOTA 码（pricingUrl 拒答）也算账号级失败，抛 QUOTA_EXCEEDED 让
+          // 适配器换号；其它渠道语义不变。
+          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message) || label.startsWith("qoder") && (isQoderAccountLevelBusinessCode(data.code) || data.code === QUOTA_EXCEEDED_CODE)) {
+            const envelopeStatus = typeof data.statusCodeValue === "number" ? data.statusCodeValue : void 0;
             throw new LlmError6(
-              `${label}: ${data.message}`,
+              `${label}: ${data.message}${envelopeStatus === void 0 ? "" : ` (status=${envelopeStatus})`}`,
               "QUOTA_EXCEEDED",
-              { ...typeof data.code === "number" ? { status: data.code } : {} }
+              { ...envelopeStatus !== void 0 ? { status: envelopeStatus } : typeof data.code === "number" ? { status: data.code } : {} }
             );
           }
           const detail = [String(data.code), data.type].filter(Boolean).join("/");
@@ -38964,8 +39478,11 @@ async function* consumeOpenAiSse(response, options, config) {
                 }
               );
             }
-            if (looksLikeBillingError(data.message)) {
-              throw new LlmError6(`${label}: ${data.message}`, "QUOTA_EXCEEDED", {
+            // [xdpool-local] issue #271: 信封里的 statusCodeValue >= 403 或
+            // message JSON 内的业务码 110/112 → 账号级失败，触发换号。
+            const qoderAccountLevel = label.startsWith("qoder") && (status === 403 || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(data.message)));
+            if (looksLikeBillingError(data.message) || qoderAccountLevel) {
+              throw new LlmError6(`${label}: ${data.message}${status === void 0 ? "" : ` (status=${status})`}`, "QUOTA_EXCEEDED", {
                 ...status === void 0 ? {} : { status }
               });
             }
@@ -39506,6 +40023,14 @@ var QoderAdapter = class extends LlmAdapter4 {
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
       triedAccounts.add(activeAccountId);
     }
+    // [xdpool-local] issue #271: 记录每个试过的账号与其失败原因；全部换号
+    // 失败时随错误抛出，不再吞成一句笼统的 provider_error/model_error。
+    const accountFailures = [];
+    const noteQoderFailure = (reason) => {
+      if (activeAccountId === void 0 || activeAccountId.length === 0) return;
+      if (accountFailures.some((note) => note.startsWith(`${activeAccountId}:`))) return;
+      accountFailures.push(`${activeAccountId}: ${reason}`);
+    };
     for (; ; ) {
       response = await this.sendEncrypted(await buildRequest(credential), options);
       if (!response.ok && (response.status === 401 || response.status === 403)) {
@@ -39515,7 +40040,10 @@ var QoderAdapter = class extends LlmAdapter4 {
           await this.waitForQueue(queueInfo, ++queueAttempts, queueDeadline, options);
           continue;
         }
-        if (isBillingBusinessCode(response.status) || looksLikeBillingError(errorText)) {
+        // [xdpool-local] issue #271: HTTP 层也认业务码 —— 明文 403 + code=112
+        //（无订阅）此前落到下面的 authRefreshed 分支或直接抛错，不换号。
+        if (isBillingBusinessCode(response.status) || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(errorText)) || looksLikeBillingError(errorText)) {
+          noteQoderFailure(errorDetail4(errorText) || `HTTP_${response.status}`);
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
           if (switched !== void 0) {
             credential = switched.credential;
@@ -39523,7 +40051,11 @@ var QoderAdapter = class extends LlmAdapter4 {
             authRefreshed = false;
             continue;
           }
-          throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, "QUOTA_EXCEEDED", { status: response.status });
+          throw new LlmError7(
+            `qoder: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${qoderRotateFailureSuffix(accountFailures)}`,
+            "QUOTA_EXCEEDED",
+            { status: response.status }
+          );
         }
         if (!authRefreshed) {
           authRefreshed = true;
@@ -39573,6 +40105,7 @@ var QoderAdapter = class extends LlmAdapter4 {
             break;
           }
           if (isQuotaExceededError2(error)) {
+            noteQoderFailure(error.message);
             const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
             if (switched !== void 0) {
               credential = switched.credential;
@@ -39580,7 +40113,12 @@ var QoderAdapter = class extends LlmAdapter4 {
               queued = true;
               break;
             }
-            throw error;
+            // [xdpool-local] issue #271: 换号耗尽时保留原错误信息并追加已试
+            // 账号清单，便于定位（缺额度 / 没订阅 / 渠道故障）。
+            throw new LlmError7(
+              `${error.message}${qoderRotateFailureSuffix(accountFailures)}`,
+              error.code === void 0 ? "QUOTA_EXCEEDED" : error.code
+            );
           }
           throw error;
         }
@@ -39799,7 +40337,7 @@ function canonicalReasoningEffortFor(effort) {
 }
 
 // vendor/channel-pack/src/trae.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytesTrae, randomInt as randomIntTrae } from "node:crypto";
 
 // vendor/channel-pack/src/trae-product.ts
 var TRAE_AGENT_HOST = "https://trae-api-cn.mchost.guru";
@@ -39964,7 +40502,7 @@ function traeSOLOHeaders(credential, product, stream, machineIdGeneration = 0) {
   return headers;
 }
 function traeCheckinHeaders(credential, product, userId) {
-  const deviceId = deriveDeviceId15(userId);
+  const deviceId = traeCheckinDeviceId(credential, userId);
   const marketUserId = deriveMarketUserId(userId);
   const sessionId = deriveSessionId(userId);
   const traceId = `00-${randomHex(16)}-01`;
@@ -39994,7 +40532,18 @@ function traeCheckinHeaders(credential, product, userId) {
   };
 }
 function deriveDeviceId15(userId) {
-  return seededDigits(15, userId, "devid");
+  const digits = seededDigits(15, userId, "devid");
+  // 派生值同样要满足「15 位、首位非 0」，否则签到设备形状又不对。
+  return digits[0] === "0" ? `${1 + Number(digits[1] ?? "0") % 9}${digits.slice(1)}` : digits;
+}
+// [xdpool-local] traeCnDeviceShape — 签到设备 id。
+//
+// 已按新形状登录（15 位、首位非 0）的账号直接复用自己的 device_id；
+// 旧的 16 位 / 32-hex 凭证不原地改绑，仍按 uid 派生一个 15 位 id
+// （与旧行为一致），保证旧账号的签到不断。
+function traeCheckinDeviceId(credential, userId) {
+  const own = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
+  return /^[1-9]\d{14}$/.test(own) ? own : deriveDeviceId15(userId);
 }
 function deriveMarketUserId(userId) {
   const bs = seededStream(userId, "market", 16);
@@ -40346,19 +40895,36 @@ function declaresReasoningOptions(model) {
   if (config.supportThinking === false) return false;
   return config.options.length > 0;
 }
+// [xdpool-local] traeCnDeviceShape — see tools/patch-pack-trae-device.mjs
+//
+// Trae CN 客户端注册的是「15 位、首位非 0 的 device_id + 64 hex（32 字节）
+// machine_id」。同账号同时段、未装官方客户端的对照实测（plugins#2354，
+// 2026-12-11）：新登录的 15/64 调 llm_utils_chat 返回 200，旧的 16/32 在
+// 明文与加密两条路径都返回 4011（前端按 429 展示）。旧实现这里生成的是
+// 两个 32-hex 值，形状与客户端不一致。
+//
+// 旧形状的已存凭证**不原地改绑**：换掉 device_id 会让旧 token 报 1001，
+// 自动登出又会打断本来还能用的凭证 —— 由用户重新登录来换成新形状。
+// 4011 也可能对应账号级风控（ABNORMAL_ACCOUNT_LIMIT），本修复只解决设备
+// 指纹形状不匹配这一类。
 function generateMachineId() {
-  const buf = new Uint8Array(16);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  return randomBytesTrae(32).toString("hex");
 }
 function generateDeviceId() {
-  const buf = new Uint8Array(16);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  // crypto.randomInt 按位取 1-9 / 0-9，避免 randomBytes 取模的偏差；
+  // 首位 1-9、后 14 位 0-9，长度严格为 15。
+  const digits = [String(randomIntTrae(1, 10))];
+  for (let i = 0; i < 14; i++) digits.push(String(randomIntTrae(0, 10)));
+  return digits.join("");
 }
 function deriveRotatingMachineId(baseMachineId, generation) {
-  if (!Number.isFinite(generation) || generation <= 0) return baseMachineId;
-  return createHash3("sha256").update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8").digest("hex").slice(0, 32);
+  if (!Number.isFinite(generation) || generation <= 0) {
+    return baseMachineId;
+  }
+  const digest = createHash3("sha256")
+    .update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8")
+    .digest("hex");
+  return digest.slice(0, baseMachineId.length);
 }
 var TRAE_DEFAULT_MAX_COMPLETION_TOKENS = 64e3;
 function resolveTraeMaxCompletionTokens() {
@@ -40661,7 +41227,30 @@ function resolveChunkTimeoutMs5() {
   return Number.parseInt(process.env.DSH_TRAE_SSE_CHUNK_TIMEOUT_MS ?? "", 10) || 12e4;
 }
 var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
-var TRAE_MAX_ROTATE = 3;
+// [xdpool-local] issue #271: 换号不再按「固定次数」截断，而是按 tried 集合自然收敛：
+// 每一轮只认池对 tried 返回的**新**账号，池返回 null / undefined / 重复候选即停。
+// 原先的固定上限减一 = 只额外试 2 个账号：9 个号的池里第 4 个之后的账号永远
+// 试不到，4008/1005/4011 直接抛给会话；初版补丁的「池大小 + cap 64」预算同样不反映
+// 真实可用池（冷却 / 停用 / 限流让可用数小于账号数，池大小不可知时又退回 3 次）。
+// DSH_TRAE_MAX_ROTATE 仅在显式设置时作为换号次数的防御上限，不设置即按 tried 穷尽。
+function traeRotateLimit() {
+  const override = Number.parseInt(process.env.DSH_TRAE_MAX_ROTATE ?? "", 10);
+  return Number.isFinite(override) && override > 0 ? override : void 0;
+}
+// [xdpool-local] issue #271: 换号全部失败时列出「试过哪些账号、各自失败原因」，
+// 不再只留最后一个账号的报错。HTTP 失败记状态 / 类别 / 正文，SSE 失败记事件里的业务码。
+function traeRotateFailureNote(accountId, status, errorText) {
+  const kind = classifyTraeError(status, errorText);
+  const detail = errorDetail5(errorText) || "(empty body)";
+  return `${accountId || "(unknown account)"}: HTTP_${status}/${kind} ${detail}`;
+}
+function traeStreamFailureNote(accountId, error) {
+  return `${accountId || "(unknown account)"}: ${error instanceof Error ? error.message : String(error)}`;
+}
+function traeRotateFailureSuffix(notes) {
+  if (notes.length === 0) return "";
+  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
+}
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
   return code === 1005 || code === 4008 || code === 4011;
@@ -41173,105 +41762,104 @@ var TraeAdapter = class extends LlmAdapter5 {
       credential = refreshed;
       response = await this.send(credential, body, options);
     }
-    if (!response.ok) {
-      let errorText = await response.text().catch(() => "");
-      let lastStatus = response.status;
-      let lastKind = classifyTraeError(response.status, errorText);
-      if (this.options.accountPool && shouldRotateTraeAccount(lastKind)) {
-        const tried = /* @__PURE__ */ new Set();
-        if (currentAccountId) tried.add(currentAccountId);
-        const maxRotate = TRAE_MAX_ROTATE - 1;
-        for (let round = 0; round < maxRotate; round++) {
-          if (currentAccountId && recordsTraeRateLimit(lastKind)) {
-            await this.options.accountPool.updateModelRateLimit(
-              currentAccountId,
-              options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
-            );
-          }
-          const next = await this.options.accountPool.getAvailableAccount(
-            this.product.id,
-            options.model,
-            tried
-          );
-          if (!next || tried.has(next.entry.id)) break;
-          tried.add(next.entry.id);
-          credential = next.credential;
-          currentAccountId = next.entry.id;
-          response = await this.send(credential, body, options);
-          if (response.ok) {
-            yield* this.consumeSse(response, options);
-            return;
-          }
-          errorText = await response.text().catch(() => "");
-          lastStatus = response.status;
-          lastKind = classifyTraeError(response.status, errorText);
-          if (!shouldRotateTraeAccount(lastKind)) break;
-        }
-        throw new LlmError8(
-          `trae: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528\uFF08${errorDetail5(errorText)}\uFF09`,
-          lastKind === "quota-exceeded" ? "QUOTA_EXCEEDED" : httpErrorCode5(lastStatus),
-          { status: lastStatus }
-        );
+    // [xdpool-local] issue #271: HTTP 层与 SSE 层共用**一套**换号循环（此前两条路径各写
+    // 各的，修一处漏一处）：
+    //  - HTTP 失败且类别可换号 → 记下该账号的原因 → 换下一个未试过的账号重发。
+    //    换到的账号 HTTP 成功后进入同一个 SSE 消费分支，其 SSE 再报 4008/1005/4011
+    //    仍继续换号（此前 HTTP 换号成功后直接 consumeSse 并 return，绕过了 SSE 轮转）。
+    //  - SSE 报可换号错误 → 记下原因 → 换号重发；换到的账号 HTTP 失败时在本循环里按
+    //    HTTP 分支处理，**不再把已读完 body 的失败响应交回 SSE 消费**。
+    //  - 终止条件只有一个：池对 tried 不再给出新账号（null / undefined / 重复候选），
+    //    或失败类别不可换号；不再按固定次数截断，DSH_TRAE_MAX_ROTATE 显式设置时才设上限。
+    //  - 已向会话输出过内容 / 请求已取消 → 不换号、不重放，原错误如实抛出。
+    const triedAccounts = /* @__PURE__ */ new Set();
+    if (currentAccountId) triedAccounts.add(currentAccountId);
+    const failures = [];
+    const rotateLimit = traeRotateLimit();
+    let rotations = 0;
+    const canRotate = () => rotateLimit === void 0 || rotations < rotateLimit;
+    let emptyRetried = false;
+    let lastStatus = response.status;
+    let lastErrorText = "";
+    let lastKind = "none";
+    for (; ; ) {
+      if (!response.ok) {
+        lastErrorText = await response.text().catch(() => "");
+        lastStatus = response.status;
+        lastKind = classifyTraeError(response.status, lastErrorText);
+        if (this.options.accountPool === void 0 || !shouldRotateTraeAccount(lastKind)) break;
+        failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));
+        const switched = canRotate()
+          ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, recordsTraeRateLimit(lastKind))
+          : void 0;
+        if (switched === void 0) break;
+        rotations += 1;
+        credential = switched.credential;
+        currentAccountId = switched.accountId;
+        response = await this.send(credential, body, options);
+        continue;
       }
-      if (lastKind === "quota-exceeded") {
-        throw new LlmError8(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(errorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
-      }
-      throw new LlmError8(`trae: ${errorDetail5(errorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
-    }
-    const triedStreamAccounts = /* @__PURE__ */ new Set();
-    if (currentAccountId.length > 0) triedStreamAccounts.add(currentAccountId);
-    let rotateBudget = TRAE_MAX_ROTATE - 1;
-    for (let attempt = 0; ; attempt++) {
       try {
         yield* this.consumeSse(response, options);
         return;
       } catch (error) {
+        if (options.signal?.aborted) throw error;
         if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {
-          if (this.options.accountPool === void 0 || rotateBudget <= 0) {
-            throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          if (this.options.accountPool === void 0) throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          failures.push(traeStreamFailureNote(currentAccountId, error));
+          const switched = canRotate()
+            ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, true)
+            : void 0;
+          if (switched === void 0) {
+            throw new LlmError8(`${error.message}${traeRotateFailureSuffix(failures)}`, "QUOTA_EXCEEDED");
           }
-          if (options.signal?.aborted) throw error;
-          rotateBudget -= 1;
-          if (currentAccountId.length > 0) {
-            await this.options.accountPool.updateModelRateLimit(
-              currentAccountId,
-              options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
-            );
-          }
-          const next = await this.options.accountPool.getAvailableAccount(
-            this.product.id,
-            options.model,
-            triedStreamAccounts
-          );
-          if (next === null || next === void 0 || triedStreamAccounts.has(next.entry.id)) {
-            throw new LlmError8(error.message, "QUOTA_EXCEEDED");
-          }
-          triedStreamAccounts.add(next.entry.id);
-          credential = next.credential;
-          currentAccountId = next.entry.id;
+          rotations += 1;
+          credential = switched.credential;
+          currentAccountId = switched.accountId;
           response = await this.send(credential, body, options);
-          if (!response.ok) {
-            const text = await response.text().catch(() => "");
-            const kind = classifyTraeError(response.status, text);
-            if (!shouldRotateTraeAccount(kind)) {
-              throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
-            }
-            continue;
-          }
           continue;
         }
         const empty = error instanceof LlmError8 && error.message.includes("upstream returned no events");
-        if (!empty || attempt >= 1) throw error;
-        if (options.signal?.aborted) throw error;
+        if (!empty || emptyRetried) throw error;
+        emptyRetried = true;
         response = await this.send(credential, body, options);
-        if (!response.ok) {
-          const text = await response.text().catch(() => "");
-          throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
-        }
+        continue;
       }
     }
+    if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {
+      throw new LlmError8(
+        `trae: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${traeRotateFailureSuffix(failures)}`,
+        lastKind === "quota-exceeded" ? "QUOTA_EXCEEDED" : httpErrorCode5(lastStatus),
+        { status: lastStatus }
+      );
+    }
+    if (lastKind === "quota-exceeded") {
+      throw new LlmError8(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(lastErrorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
+    }
+    throw new LlmError8(`trae: ${errorDetail5(lastErrorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
+  }
+  /**
+   * [xdpool-local] issue #271: 换到下一个**未试过**的账号（HTTP 层与 SSE 层共用）。
+   *
+   * - 先把当前账号记入 tried（它刚失败，池若仍把它排第一就跳过）；
+   * - `markRateLimit` 为真时给当前账号的该模型写一个兜底冷却（4008/1005/4011 这类
+   *   账号级失败，与原 HTTP / SSE 两条路径各自的写法一致）；
+   * - 池返回 null / undefined、或返回的候选已在 tried 里（池不尊重 excludeAccountIds
+   *   时的「重复候选」）都视为**可用池已穷尽** → 返回 `undefined`，调用方停止换号并列出
+   *   每个账号的失败原因，绝不原地打转。
+   * @returns `{ credential, accountId }`；无新账号时 `undefined`。
+   */
+  async rotateTraeAccount(options, tried, currentAccountId, markRateLimit) {
+    const pool = this.options.accountPool;
+    if (pool === void 0) return void 0;
+    if (currentAccountId) tried.add(currentAccountId);
+    if (markRateLimit && currentAccountId) {
+      await pool.updateModelRateLimit(currentAccountId, options.model, Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS);
+    }
+    const next = await pool.getAvailableAccount(this.product.id, options.model, tried);
+    if (next === null || next === void 0 || tried.has(next.entry.id)) return void 0;
+    tried.add(next.entry.id);
+    return { credential: next.credential, accountId: next.entry.id };
   }
   /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
   async send(credential, body, options) {
@@ -41343,7 +41931,11 @@ var TraeAdapter = class extends LlmAdapter5 {
     let finishReason2;
     let currentEvent = "";
     let currentData = "";
-    let gotAnyContent = false;
+    // [xdpool-local] issue #271: 只要向会话 yield 过任何块（正文 / 思考 / 工具调用）
+    // 就算「已有输出」—— 之后再来的 4008/1005/4011 不再换号重发，避免失败账号的
+    // 半截输出与新账号的输出拼在一起（块索引从头再来，宿主侧会错位 / 重放）。
+    // 原先只看正文 `gotAnyContent`，只吐了思考就被换号时会重放一遍思考。
+    let emittedAnyOutput = false;
     let sawAnyUpstreamEvent = false;
     const reader = response.body.getReader();
     const decoder2 = new TextDecoder();
@@ -41383,7 +41975,6 @@ var TraeAdapter = class extends LlmAdapter5 {
                   const delta = {};
                   if (ev.response !== void 0 && ev.response.length > 0) {
                     delta.content = ev.response;
-                    gotAnyContent = true;
                   }
                   if (ev.reasoningContent !== void 0 && ev.reasoningContent.length > 0) {
                     delta.reasoning_content = ev.reasoningContent;
@@ -41397,6 +41988,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                       if (block === void 0) {
                         block = { index: nextIndex++, kind: "text", text: "" };
                         blocks.push(block);
+                        emittedAnyOutput = true;
                         yield { type: "block-start", index: block.index, blockType: "text" };
                       }
                       if (proseLoopGuard !== void 0) {
@@ -41418,6 +42010,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                           if (block === void 0) {
                             block = { index: nextIndex++, kind: "reasoning", text: "" };
                             blocks.push(block);
+                            emittedAnyOutput = true;
                             yield { type: "block-start", index: block.index, blockType: "reasoning" };
                           }
                           block.text = suppressor.text();
@@ -41448,6 +42041,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                           if (!hasUsableToolName(block.name)) continue;
                           block.announced = true;
                           toolOrder.push(block.index);
+                          emittedAnyOutput = true;
                           yield { type: "block-start", index: block.index, blockType: "tool-call" };
                           yield {
                             type: "tool-call-delta",
@@ -41495,7 +42089,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                 case "error": {
                   if (ev.errorCode !== void 0 && ev.errorMessage !== void 0) {
                     const message2 = traeStreamErrorMessage(ev.errorCode, ev.errorMessage, options.model);
-                    if (isRotatableStreamError(ev.errorCode) && !gotAnyContent) {
+                    if (isRotatableStreamError(ev.errorCode) && !emittedAnyOutput) {
                       throw new LlmError8(message2, TRAE_ROTATABLE_STREAM_ERROR);
                     }
                     throw new LlmError8(
@@ -43179,14 +43773,20 @@ var LoomyAdapter = class extends LlmAdapter7 {
       ...options.stop !== void 0 && options.stop.length > 0 ? { stop: options.stop } : {},
       ...effort !== void 0 ? { reasoning_effort: effort } : {},
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
+        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
+        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
+        // TypeError → 502（issue #234）。两种都认。
+        tools: options.tools.map((tool) => {
+          const fn = tool.function ?? tool
+          return {
+            type: "function",
+            function: {
+              name: fn.name,
+              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
+            }
           }
-        }))
+        })
       } : {}
     });
     const send = async (token) => {
@@ -43250,7 +43850,7 @@ function registerLoomyLlm(ctx, options) {
 import { LlmAdapter as LlmAdapter8, LlmError as LlmError11, ReasoningEffortId as ReasoningEffortId8 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/raccoon.ts
-import { createCipheriv, randomBytes as randomBytes2 } from "node:crypto";
+import { createCipheriv, createHash as createHashRaccoon, randomBytes as randomBytes2 } from "node:crypto";
 var RACCOON_API_BASE = "https://xiaohuanxiong.com";
 var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
 var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
@@ -43315,23 +43915,70 @@ function raccoonDisplayName(model) {
   }
   return `${name2} \xB7 x${formatMultiplier(effective)}`;
 }
-function raccoonHeaders(credential, opts = {}) {
+// [xdpool-local] issue #280: 商汤官方客户端总是发送 User-Agent / X-Client-Platform /
+// X-Client-Version / X-Client-Device-ID，而上游从未发送 —— Node fetch 缺省 UA 是
+// "node"，且登录不写入 device_id，设备号头恒不发出。这里按账号的**稳定**字段派生
+// 设备号，优先级：user_id（服务端唯一 id）→ phone（登录时专门为多账号消歧而存）
+// → access_token（兜底；只有裸 token 凭据会走到，token 轮换后设备号会变）。
+// ⚠️ 空串视同缺失（`"" ?? x` 不会回退，旧写法让 user_id="" 的账号直接没有设备号）。
+// ⚠️ **不用 nickname**：远端 `name` 是自动生成的默认名（实测 `RaccoonAva`），多账号
+// 会重名；两个账号派生出同一设备号等于替风控把「同设备多账号」关联起来，比没有更糟。
+function raccoonStableAccountSeed(credential) {
+  for (const field of ["user_id", "phone", "access_token"]) {
+    const raw = credential?.[field];
+    if (typeof raw !== "string") continue;
+    const value = raw.trim();
+    if (value.length > 0) return value;
+  }
+  return void 0;
+}
+function raccoonDeviceId(credential) {
+  const seed = raccoonStableAccountSeed(credential);
+  if (seed === void 0) return void 0;
+  return createHashRaccoon("sha256").update(`raccoon-device:${seed}`, "utf8").digest("hex").slice(0, 32);
+}
+// [xdpool-local] issue #280: 这里曾有一版「同账号请求最小间隔 600ms」节流
+//（由一个环境变量开关控制），已整体移除，不要加回来 —— 测试会钉住它不复发：
+//   1. 实现有三处硬缺陷 —— 以裸 access_token 为 key 的 Map 永不清理（token 轮换
+//      即无界内存）；30s 硬顶把高并发排队的时刻压到同一点（反而制造突发）；
+//      setTimeout 等待不响应 signal（违背本包 SerialQueue 一贯的「等待期间中断
+//      必须生效」）。
+//   2. 它要防的「打满按账号速率窗口」从未被证实；#280 的症状是缺客户端头被风控
+//      识别，修法是补齐头而不是降速。顺序调用（agent 工具循环）之间天然隔着响应
+//      耗时；签到/领取自动化在 src/scheduler.ts 已有 6s±6s 的账号间节流；真正的
+//      并发由上游 429 与账号池故障转移兜底。
+//   3. 每个请求平白 +600~800ms 是确定的热路径成本，换一个猜测性的收益不划算。
+// [xdpool-local] issue #280: 凭据里显式写过的 device_id 优先（手动配置代表用户
+// 意图），其余按账号稳定字段派生。
+function raccoonEffectiveDeviceId(credential) {
+  const explicit = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
+  if (explicit.length > 0) return explicit;
+  return raccoonDeviceId(credential);
+}
+// [xdpool-local] issue #280: 统一的认证请求头构造器 —— 对话（SSE）、积分、
+// user_info、模型目录四条路径共用，保证 UA / 平台 / 版本 / 设备号完全一致。
+// 每次发送时重新调用：401 刷新替换 credential 后，下一跳自动带新 token 与同一
+// 设备号（续期原样保留 user_id / phone）。
+function raccoonHeaders(credential, product, opts = {}) {
   const headers = {
-    Accept: "application/json",
+    Accept: opts.accept ?? "application/json",
     "Content-Type": "application/json",
+    // [xdpool-local] issue #280: 积分 / 模型目录路径此前也不带 UA。
+    "User-Agent": typeof product.userAgent === "string" && product.userAgent.length > 0 ? product.userAgent : RACCOON.userAgent,
     Authorization: `Bearer ${credential.access_token}`,
     // 个人账号为空串；客户端总是发送该头
     "X-Org-Code": credential.office_identity ?? "",
     "X-Raccoon-Language": "zh"
   };
-  if (opts.platform !== void 0 && opts.platform.length > 0) {
-    headers["X-Client-Platform"] = opts.platform;
+  if (typeof product.clientPlatform === "string" && product.clientPlatform.length > 0) {
+    headers["X-Client-Platform"] = product.clientPlatform;
   }
-  if (opts.version !== void 0 && opts.version.length > 0) {
-    headers["X-Client-Version"] = opts.version;
+  if (typeof product.clientVersion === "string" && product.clientVersion.length > 0) {
+    headers["X-Client-Version"] = product.clientVersion;
   }
-  if (credential.device_id !== void 0 && credential.device_id.length > 0) {
-    headers["X-Client-Device-ID"] = credential.device_id;
+  const deviceId = raccoonEffectiveDeviceId(credential);
+  if (deviceId !== void 0) {
+    headers["X-Client-Device-ID"] = deviceId;
   }
   return headers;
 }
@@ -43612,34 +44259,37 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       // ⚠️ tools 必须真的下发到请求体**顶层**：Qoder/TRAE 都因漏发而让模型
       // 在正文里臆造 XML 工具调用，harness 认不出 → 任务终止。
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
+        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
+        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
+        // TypeError → 502（issue #234）。两种都认。
+        tools: options.tools.map((tool) => {
+          const fn = tool.function ?? tool
+          return {
+            type: "function",
+            function: {
+              name: fn.name,
+              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
+            }
           }
-        }))
+        })
       } : {},
       // 思考档位（开 / 关）。⚠️ **必须在 `extra_body` 内** —— 实测放顶层会被忽略
       //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
       ...thinking !== void 0 ? { extra_body: thinking } : {}
     });
-    const headers = () => ({
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${credential?.access_token ?? ""}`,
-      "X-Org-Code": credential?.office_identity ?? "",
-      "X-Raccoon-Language": "zh",
-      "X-Client-Platform": this.product.clientPlatform
-    });
+    // [xdpool-local] issue #280: 对话路径此前不发 UA / 客户端平台版本 / 设备号 ——
+    // Node fetch 缺省 UA 是 "node"，是上游风控可识别的特征之一。请求头统一走
+    // raccoonHeaders（与积分 / user_info / 模型目录同一份构造器），且在**每次
+    // send 时重建**：401 刷新后 credential 已被替换，重发自动带新 token；设备号由
+    // user_id / phone 派生，续期原样保留这两个字段，故不随 token 轮换漂移。
     const send = async () => {
       try {
         return await this.fetchImpl(
           `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
           {
             method: "POST",
-            headers: headers(),
+            headers: raccoonHeaders(credential, this.product, { accept: "text/event-stream" }),
             body: buildBody(),
             signal: options.signal
           }
@@ -48925,12 +49575,11 @@ function readNumber2(value) {
 }
 async function requestJson(url, credential, product, init, fetcher) {
   try {
+    // [xdpool-local] issue #280: 积分路径与对话共用 raccoonHeaders（UA / 平台 /
+    // 版本 / 设备号一致）。
     const response = await fetcher(url, {
       method: init.method,
-      headers: raccoonHeaders(credential, {
-        platform: product.clientPlatform,
-        version: product.clientVersion
-      }),
+      headers: raccoonHeaders(credential, product),
       ...init.body === void 0 ? {} : { body: init.body },
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
     });
@@ -49189,7 +49838,7 @@ async function fetchRaccoonUserInfo(product, credential, fetcher = fetch) {
   try {
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: "GET",
-      headers: raccoonHeaders(credential),
+      headers: raccoonHeaders(credential, product),
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
     });
     if (!response.ok) return {};
@@ -50287,12 +50936,8 @@ var RaccoonAuth = class extends Service8 {
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,
         {
           method: "GET",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${credential.access_token}`,
-            "X-Org-Code": credential.office_identity ?? "",
-            "X-Raccoon-Language": "zh"
-          },
+          // [xdpool-local] issue #280: 模型目录同样带客户端头（此前连 UA 都没有）。
+          headers: raccoonHeaders(credential, this.product),
           signal: AbortSignal.timeout(2e4)
         }
       );
@@ -52589,6 +53234,25 @@ function hasZcodeUnusualActivity(body) {
   const code = readZcodeBusinessCodeFromBody(body);
   if (code !== void 0) return isZcodeUnusualActivityCode(code);
   return mentionsZcodeUnusualActivity(body);
+}
+/**
+ * [xdpool-local] Recognise the risk-control refusal that arrives with NO code and a
+ * non-401 status (#132).
+ *
+ * The reporter's screenshot showed `HTTP 405 · request has been blocked due to unusual
+ * activity` reaching the user as a generic HTTP error, while the same condition on another
+ * request produced the proper 3012 wording. The reason is that the body carries no
+ * `code` field and the status is neither 401 nor 403, so every existing branch missed it —
+ * `hasZcodeUnusualActivity` was consulted only AFTER the code checks, and the fallback
+ * printed `HTTP 405: …`.
+ *
+ * A 405 here is never a real method error: this lane sends one fixed POST. It is the WAF
+ * answering a request it decided not to inspect. Treated as risk control so the user gets
+ * the cooldown warning instead of a status they can do nothing with.
+ */
+function isZcodeBlockedWithoutCode(status, body) {
+  if (status !== 405 && status !== 403) return false;
+  return /blocked|unusual activity|forbidden/iu.test(body);
 }
 function looksLikeZcodeUnusualActivity(body) {
   return /(?<![0-9A-Za-z_-])3012(?![0-9A-Za-z_-])/.test(body);
@@ -55927,7 +56591,7 @@ function describeUpstreamError(status, body, diagnostic) {
   if (code === 3007 || trimmed.includes("3007")) {
     return `\u963F\u91CC\u4E91 captcha \u6821\u9A8C\u5931\u8D25\uFF083007\uFF09\u3002\u8BF7\u91CD\u8BD5\uFF1B\u82E5\u6301\u7EED\u5931\u8D25\uFF0C\u68C0\u67E5\u6D4F\u89C8\u5668\u662F\u5426\u53EF\u7528\u3002`;
   }
-  if (hasZcodeUnusualActivity(trimmed)) {
+  if (hasZcodeUnusualActivity(trimmed) || isZcodeBlockedWithoutCode(status, trimmed)) {
     return formatZcodeUnusualActivityMessage({ diagnostic, rawResponse: suffix });
   }
   if (code === 1002 || status === 401) {
@@ -55938,7 +56602,7 @@ function describeUpstreamError(status, body, diagnostic) {
 function httpErrorCodeForZcode(status, body) {
   const trimmed = body.trim();
   if (trimmed.includes("3007")) return "RATE_LIMIT";
-  if (hasZcodeUnusualActivity(trimmed)) return "PERMISSION";
+  if (hasZcodeUnusualActivity(trimmed) || isZcodeBlockedWithoutCode(status, trimmed)) return "PERMISSION";
   if (trimmed.includes("1113") || trimmed.includes("\u4F59\u989D\u4E0D\u8DB3")) return "QUOTA_EXCEEDED";
   if (status === 401 || trimmed.includes("1002")) return "AUTH";
   if (status === 429) return "RATE_LIMIT";
@@ -58118,7 +58782,7 @@ function roundCredits2(value) {
 }
 
 // vendor/channel-pack/src/codearts-credits.ts
-var CODEARTS_SNAP_ENGINE_URL = "https://snap-access.cn-north-4.myhuaweicloud.com";
+var CODEARTS_SNAP_ENGINE_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com");
 var CODEARTS_PACKAGE_INFO_PATH = "/snap-manager/v1/statistics/plugin";
 var CODEARTS_OPS_DELIVERY_PATH = "/v1/ops/delivery";
 var CODEARTS_OPS_CLAIM_PATH = "/v1/ops/claim";
@@ -58135,7 +58799,9 @@ var CREDIT_METRIC_LABELS = {
   usageTotalPackageCredit: "\u603B\u79EF\u5206\u5305",
   usageBasicPackageCredit: "\u57FA\u7840\u79EF\u5206\u5305",
   usageOnDemandPackageCredit: "\u6309\u9700\u79EF\u5206\u5305",
-  usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206\u5305"
+  usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206\u5305",
+  // \u56FD\u9645\u7AD9\uFF08issue #244\uFF09\uFF1Atoken \u5957\u9910\u53EA\u62A5\u4E00\u4E2A usage_token_num \u7A97\u53E3\u3002
+  usageTokenNum: "Token \u5957\u9910"
 };
 var TOTAL_CREDIT_METRIC = "usageTotalPackageCredit";
 var UNPARSABLE_RESPONSE_MESSAGE3 = "\u8BF7\u6C42\u5931\u8D25\u6216\u54CD\u5E94\u65E0\u6CD5\u89E3\u6790";
@@ -58253,6 +58919,23 @@ function parseCreditBalance(metrics) {
     const used = readNumber8(record, "package_credit_used");
     const remain = readNumber8(record, "package_credit_remain");
     if (name2 === TOTAL_CREDIT_METRIC) totalRemain = remain;
+    // 国际站 token 套餐（issue #244）：字段名不同，只有套餐总量，无已用/剩余拆分。
+    if (amount <= 0 && remain <= 0 && name2 === "usageTokenNum") {
+      amount = readNumber8(record, "package_token_amount");
+      if (amount > 0) packages.push({
+        name: CREDIT_METRIC_LABELS.usageTokenNum,
+        unit: "credit",
+        remaining: amount,
+        total: amount,
+        used: 0,
+        active: true,
+        cycleStartTime: readString6(record, "start_date"),
+        cycleEndTime: readString6(record, "end_date"),
+        expiredTime: ""
+      });
+      sawAnyCreditMetric = true;
+      continue;
+    }
     if (amount <= 0 && remain <= 0) continue;
     packages.push({
       name: label,
@@ -58337,6 +59020,11 @@ function findDailyCheckinActivity(activities) {
   return activities.find((activity) => activity.type === CODEARTS_DAILY_LOGIN_TYPE);
 }
 async function claimCodeArtsDailyCheckin(credential, fetcher = fetch) {
+  /* 国际站没有积分批次/每日签到（issue #244）：ops 端点在那边是 404，
+     与其报「活动列表查询失败」，不如直接如实答 inactive。 */
+  if (process.env.DSH_XDPOOL_CODEARTS_INTL === "1") {
+    return { kind: "inactive", message: "国际站无每日签到活动" };
+  }
   const infoResult = await fetchCodeArtsAccountInfoDetailed(credential, fetcher);
   if (!infoResult.ok) {
     return { kind: "failed", code: -1, message: `\u8D26\u6237\u4FE1\u606F\u67E5\u8BE2\u5931\u8D25\uFF1A${infoResult.message}` };
@@ -62318,11 +63006,20 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
         }
         if (req.provider === TRAE.id) {
           const accounts2 = await pool.listAccounts(req.provider);
+          // [xdpool-local] traeCheckinStatusInCredits:
+          // 这里原来直接把每行 `status` 写死成 `null`，于是渠道页无论签没签到
+          // 都只能显示「今日未签」——签到状态的真值只存在于 claim 的预检里
+          // （`fetchTraeCheckinStatus`，见 credits.claimAll 的 TRAE 分支）。
+          // 现在复用同一个取数函数，让「今日签到 N/M」与账号行的已签/未签
+          // 由上游真实状态决定，而不是从「没有报错」推断成功。
+          const results = await collectCreditsStatus(accounts2, TRAE, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential) => fetchTraeCheckinStatus(credential, TRAE, fetch),
+            warn: (msg) => ctx.logger?.warn?.(msg)
+          });
           return {
             ok: true,
-            value: {
-              accounts: accounts2.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null }))
-            }
+            value: { accounts: results }
           };
         }
         if (req.provider === CLINE.id) {
@@ -62370,7 +63067,15 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
       // 一键领取：逐账号顺序执行（并发易触发风控），单个账号失败不中断整体。
       case "credits.claimAll": {
         const req = payload;
-        const accounts = await pool.listAccounts(req.provider);
+        const allAccounts = await pool.listAccounts(req.provider);
+        // [xdpool-local] claimOneAccount:
+        // `accountId` 是可选的单账号过滤（渠道页每个账号自己的「签到」按钮）。
+        // 以前只支持整渠道一次领完，单号失败也无法归到具体那一行。
+        const singleId = typeof req.accountId === "string" ? req.accountId.trim() : "";
+        const accounts = singleId.length === 0 ? allAccounts : allAccounts.filter((entry) => entry.id === singleId);
+        if (singleId.length > 0 && accounts.length === 0) {
+          return { ok: false, error: { code: "bad-request", message: `\u8D26\u53F7\u4E0D\u5B58\u5728\uFF1A${singleId}` } };
+        }
         if (isQoderFamily(req.provider)) {
           const { product: product2 } = requireQoderFamily(req.provider);
           const value2 = await collectClaimResults(accounts, void 0, {
@@ -66806,10 +67511,13 @@ async function* consumeMinimaxSse(options) {
         yield { type: "reasoning-delta", index, text: d.thinking };
       } else if (d.type === "input_json_delta" && typeof d.partial_json === "string") {
         if (state !== void 0) state.toolArgs += d.partial_json;
+        // name 必须带上：网关拿它写 tool_call 记录，pi 重放时缺 name 的调用会被
+        // 400 拒掉（issue #226）。其余 tool-call-delta 站点都发了，这里是唯一漏的。
         yield {
           type: "tool-call-delta",
           index,
           id: ToolCallId8(state?.toolId ?? ""),
+          ...state?.toolName.length > 0 ? { name: state.toolName } : {},
           argumentsDelta: d.partial_json
         };
       }
@@ -67171,7 +67879,26 @@ function createChannelFetch(options = {}) {
   let system;
   let systemAt = 0;
   let closed = false;
-  const fetchImpl = (input, init) => (options.fetchImpl ?? globalThis.fetch)(input, init);
+  /**
+   * [xdpool-local] Capture the fetch implementation ONCE, not at every call (#140).
+   *
+   * `options.fetchImpl ?? globalThis.fetch` read the global lazily, at call time. When
+   * another plugin patches `globalThis.fetch` — billion-context does, to enforce an 8 MiB
+   * direct-upload gate — that patch became the outbound transport for EVERY channel
+   * request. It has no idea which conversation a request belongs to, so it either refused
+   * the body (422, which the outer layer renders as a 400) or lost the session attribution
+   * the channel needs.
+   *
+   * Binding here means this service uses the implementation that existed when it was
+   * created, so a later patch cannot silently intercept the channel's traffic. An explicit
+   * `options.fetchImpl` still wins — that is how a test or an embedder substitutes one on
+   * purpose.
+   */
+  const boundFetch = options.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
+  const fetchImpl = (input, init) => {
+    if (boundFetch === undefined) throw new Error("\u6E20\u9053\u51FA\u7F51\u670D\u52A1\u7F3A\u5C11 fetch \u5B9E\u73B0");
+    return boundFetch(input, init);
+  };
   const fetcher = async (input, init) => {
     if (closed) throw new Error("\u6E20\u9053\u51FA\u7F51\u670D\u52A1\u5DF2\u505C\u6B62");
     const target = new URL(input instanceof Request ? input.url : String(input));
@@ -68618,7 +69345,10 @@ var OPENCODE_CATALOG_TIMEOUT_MS = 8e3;
 var name = "codearts-auth";
 var inject = ["credentials", "commands", "llm"];
 var Config = Schema2.object({
-  providers: Schema2.dict(Schema2.any()).default({}).volatile()
+  providers: (() => {
+    const schema = Schema2.dict(Schema2.any()).default({});
+    return typeof schema.volatile === "function" ? schema.volatile() : schema;
+  })()
 });
 function registerProviderSettings(ctx, ...namespaces) {
   const settings = settingsOf(ctx);
@@ -68906,6 +69636,7 @@ function apply(ctx, config = {}) {
     ctx.logger.warn(`[channel-pack] \u6E05\u7406 WorkBuddy \u65E7\u7248\u8D26\u53F7\u5931\u8D25\uFF1A${String(error)}`);
   });
   const codearts = registerCodeArtsLlm(ctx, {
+    readImage: makeReadImage(ctx),
     credentialRef: credentialRef16(CODEARTS_CREDENTIAL_REF),
     resolveCredential: async () => {
       const available2 = await pool.getAvailableAccount("codearts", "");
@@ -68919,6 +69650,9 @@ function apply(ctx, config = {}) {
       if (available2) await service.refreshAccountCredential(available2.entry.credentialRef, pool, available2.entry.id);
     },
     fetchRemoteModels: () => service.refreshModels(pool),
+    // [xdpool-local] issue #215: 把附件服务桥接给 CodeArtsAdapter，否则图片块会被静默丢弃。
+    readImage: makeReadImage(ctx),
+    readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool
   });
   const resolveBuddyCredentialByRef = async (refName) => {

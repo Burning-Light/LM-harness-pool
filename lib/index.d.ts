@@ -1790,9 +1790,11 @@ interface PoolWebChannel {
   accent: string;
   /** One Chinese line on what the free allowance actually is. */
   note: string;
-  loginKind: 'browser';
+  loginKind: 'browser' | 'paste' | 'apikey' | 'oauth' | 'device';
   /** True when this plugin's own account pool already serves this channel. */
   ownedByPool: boolean;
+  /** Served by a host adapter of this plugin instead of the vendored pack. */
+  native?: boolean;
   /**
    * True when the vendor's own login page offers a phone-code path.
    *
@@ -1803,7 +1805,7 @@ interface PoolWebChannel {
    */
   smsHint?: boolean;
   /** A sentence shown beside the button, for a login that needs explaining. */
-  loginHint?: 'doubao';
+  loginHint?: 'doubao' | 'marvis' | 'astudio' | 'accio' | 'monkeycode' | 'baizhi' | 'autoclaw';
   /**
    * What the pack can report about this vendor's credits, when it can report
    * something at all.
@@ -4533,6 +4535,14 @@ export interface Config {
    * off. This list hides the whole provider group without deleting its account.
    */
   hiddenPackProviders?: string[];
+  /** Marvis system-prompt first-line rewrite policy. */
+  marvisFirstLineMode?: 'off' | 'blocked' | 'always';
+  /** Replacement first line; empty uses the built-in sentence. */
+  marvisFirstLineText?: string;
+  /** Marvis uskey generation mode. */
+  marvisUskeyMode?: 'auto' | 'native' | 'local';
+  /** Per-account daily token soft cap before rotating to the next Marvis account. */
+  marvisSoftCapTokens?: number;
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {

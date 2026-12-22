@@ -1,6 +1,11 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.11 — 修复 Qoder/TRAE 换号、积分跟随所选渠道，并接入更多免费渠道
+
+- 渠道包升级到上游 3.5.6 内核（仅渠道包，不升级插件 3.x），带入 Qoder/TRAE 账号级失败轮换与业务码识别、TRAE 输出流换号修复（上游 PR #296 / #319），同时保留本 fork 的 `hiddenPackProviders` 与 WorkBuddy 自有适配器归属补丁。
+- 修复实时积分显示与当前对话模型不一致：输入框切换到 Qoder / TRAE / Cline / ZCode / Gemini / 百智云 / Marvis 等非 WorkBuddy 渠道时，圆点与弹出面板改为读取所选模型所属渠道的余额（渠道包走 `credits.balances` RPC，插件直连渠道走各自钱包接口），并按其单位（积分 / tokens / 美元 / %）展示。
+- 接入上游插件直连的免费额度渠道：腾讯 Marvis（QQ / 微信登录）、AStudio、Accio（OAuth 或粘贴令牌）、MonkeyCode 国内/国际、百智云、AutoClaw 国际/国内；在「渠道」页新增“更多免费额度渠道（插件直连）”区块，登录后模型直接出现在选择器，支持多账号保存。
 ## 2.6.5-lm.10 — 修复无法发送图片（maxImageBytes 非正整数）
 
 - 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。
