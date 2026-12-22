@@ -1,6 +1,9 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.10 — 修复无法发送图片（maxImageBytes 非正整数）
+
+- 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。
 ## 2.6.5-lm.9 — 恢复渠道卡片操作按钮与浏览器登录添加账号
 
 - 恢复 lm.3 区域卡片的「添加账号」和「清除所有冷却」按钮及对应中英文案：可打开系统浏览器登录 WorkBuddy 国内版/国际版账号，登录成功后作为独立会话加入账号池，不再依赖桌面端当前登录。
