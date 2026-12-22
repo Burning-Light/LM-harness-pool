@@ -1,19 +1,15 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-## 2.6.5-lm.13 — 修复插件直连渠道账号池卡片不显示
+## 2.6.5-lm.10 — 图片发送修复、Qoder/TRAE 换号、插件直连渠道与账号池卡片
 
-- 账号池恢复加载并展示 Marvis / AStudio / Accio / MonkeyCode 国内与国际 / 百智云 / AutoClaw 国际与国内 8 个插件直连渠道的卡片：卡片账号列表、账号数、模型列表与余额改为读取各原生渠道的 `session` / `wallet` 路由，不再依赖渠道包的 `account.list` / `model.list` / `credits.balances` RPC。
-- 原生渠道卡片支持刷新余额、刷新状态、移除账号，以及 AStudio / 百智云每日签到领取；隐藏不适用于直连渠道的停用与模型批量开关按钮。
-- Marvis 渠道卡片额度单位改为 `tokens`；AutoClaw 会话接口补充静态模型列表；Accio、百智云等未在 `session` 返回模型列表的原生渠道，卡片创建后通过宿主 `/channels/models` 异步补全模型目录。
-## 2.6.5-lm.11 — 修复 Qoder/TRAE 换号、积分跟随所选渠道，并接入更多免费渠道
-
+- 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。
 - 渠道包升级到上游 3.5.6 内核（仅渠道包，不升级插件 3.x），带入 Qoder/TRAE 账号级失败轮换与业务码识别、TRAE 输出流换号修复（上游 PR #296 / #319），同时保留本 fork 的 `hiddenPackProviders` 与 WorkBuddy 自有适配器归属补丁。
 - 修复实时积分显示与当前对话模型不一致：输入框切换到 Qoder / TRAE / Cline / ZCode / Gemini / 百智云 / Marvis 等非 WorkBuddy 渠道时，圆点与弹出面板改为读取所选模型所属渠道的余额（渠道包走 `credits.balances` RPC，插件直连渠道走各自钱包接口），并按其单位（积分 / tokens / 美元 / %）展示。
 - 接入上游插件直连的免费额度渠道：腾讯 Marvis（QQ / 微信登录）、AStudio、Accio（OAuth 或粘贴令牌）、MonkeyCode 国内/国际、百智云、AutoClaw 国际/国内；在「渠道」页新增“更多免费额度渠道（插件直连）”区块，登录后模型直接出现在选择器，支持多账号保存。
-## 2.6.5-lm.10 — 修复无法发送图片（maxImageBytes 非正整数）
-
-- 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。
+- 账号池恢复加载并展示 Marvis / AStudio / Accio / MonkeyCode 国内与国际 / 百智云 / AutoClaw 国际与国内 8 个插件直连渠道的卡片：卡片账号列表、账号数、模型列表与余额改为读取各原生渠道的 `session` / `wallet` 路由，不再依赖渠道包的 `account.list` / `model.list` / `credits.balances` RPC。
+- 原生渠道卡片支持刷新余额、刷新状态、移除账号，以及 AStudio / 百智云每日签到领取；隐藏不适用于直连渠道的停用与模型批量开关按钮。
+- Marvis 渠道卡片额度单位改为 `tokens`；AutoClaw 会话接口补充静态模型列表；Accio、百智云等未在 `session` 返回模型列表的原生渠道，卡片创建后通过宿主 `/channels/models` 异步补全模型目录。
 ## 2.6.5-lm.9 — 恢复渠道卡片操作按钮与浏览器登录添加账号
 
 - 恢复 lm.3 区域卡片的「添加账号」和「清除所有冷却」按钮及对应中英文案：可打开系统浏览器登录 WorkBuddy 国内版/国际版账号，登录成功后作为独立会话加入账号池，不再依赖桌面端当前登录。
