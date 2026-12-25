@@ -31281,8 +31281,17 @@ var AccountPool = class {
     // 没选过则固定用池中第一个启用账号；任务/请求重试（excludeAccountIds 非空）时返回 null，
     // 不自动换号，避免多号轮换触发风控。
     if (provider !== "buddy" && provider !== "workbuddy") {
-      const pinnedTable = globalThis.__xdpoolPinnedAccounts;
-      const pinnedId = typeof pinnedTable?.[provider] === "string" ? pinnedTable[provider].trim() : "";
+      const sessionScope = globalThis.__xdpoolSessionScope;
+      const sessionId = typeof sessionScope?.getStore === "function" ? sessionScope.getStore() : void 0;
+      let pinnedId = "";
+      if (typeof sessionId === "string" && sessionId !== "") {
+        const scoped = globalThis.__xdpoolSessionPreferredFor?.(sessionId, provider);
+        if (typeof scoped === "string" && scoped.trim() !== "") pinnedId = scoped.trim();
+      }
+      if (pinnedId === "") {
+        const pinnedTable = globalThis.__xdpoolPinnedAccounts;
+        pinnedId = typeof pinnedTable?.[provider] === "string" ? pinnedTable[provider].trim() : "";
+      }
       const all = this.readAccounts();
       const pool = all.filter((a) => a.provider === provider);
       let targetId = pinnedId;
@@ -33215,6 +33224,61 @@ async function* recordThroughStream(openStream, meta) {
     });
   }
 }
+var XD_SCOPED_ADAPTERS = new WeakSet();
+function wrapAdapterWithXdpoolSession(adapter) {
+  if (typeof adapter !== "object" || adapter === null || XD_SCOPED_ADAPTERS.has(adapter)) return adapter;
+  const originalStream = adapter.stream;
+  if (typeof originalStream !== "function") return adapter;
+  const sessionScope = () => globalThis.__xdpoolSessionScope;
+  const makeScopedStream = (base, thisArg) => function(options) {
+    const scope = sessionScope();
+    if (scope === void 0 || typeof scope.run !== "function") return base.call(thisArg, options);
+    const sid = options !== null && typeof options === "object" && typeof options.sessionId === "string" ? options.sessionId.trim() : "";
+    if (sid === "") return base.call(thisArg, options);
+    const result = scope.run(sid, () => base.call(thisArg, options));
+    if (result !== null && typeof result === "object" && typeof result[Symbol.asyncIterator] === "function") {
+      return (async function* () {
+        const iterator = result[Symbol.asyncIterator]();
+        for (;;) {
+          const step = await scope.run(sid, () => iterator.next());
+          if (step.done) return step.value;
+          yield step.value;
+        }
+      })();
+    }
+    return result;
+  };
+  const scopedStream = makeScopedStream(originalStream, adapter);
+  const wrapPreparedCall = (call) => {
+    if (call === null || typeof call !== "object") return call;
+    const baseStream = typeof call.stream === "function" ? call.stream : originalStream;
+    const preparedStream = makeScopedStream(baseStream, typeof call.stream === "function" ? call : adapter);
+    return new Proxy(call, {
+      get(target, prop) {
+        if (prop === "stream") return preparedStream;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+  };
+  const originalPrepareCall = adapter.prepareCall;
+  const proxy = new Proxy(adapter, {
+    get(target, prop) {
+      if (prop === "stream") return scopedStream;
+      if (prop === "prepareCall" && typeof originalPrepareCall === "function") {
+        return function(...args) {
+          const call = originalPrepareCall.apply(target, args);
+          if (call !== null && typeof call === "object" && typeof call.then === "function") return call.then(wrapPreparedCall);
+          return wrapPreparedCall(call);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+  XD_SCOPED_ADAPTERS.add(proxy);
+  return proxy;
+}
 function registerAdapterIdempotent(llm, providers, adapter, warn) {
   /**
    * [xdpool-local] lane 让位 —— issue #201。
@@ -33240,6 +33304,7 @@ function registerAdapterIdempotent(llm, providers, adapter, warn) {
       warn?.(`[llm-register] \u5DF2\u5931\u6548\u6A21\u578B\u5254\u9664\u5305\u88C5\u5931\u8D25\uFF0C\u4F7F\u7528\u539F\u9002\u914D\u5668: ${String(error)}`);
     }
   }
+  target = wrapAdapterWithXdpoolSession(target);
   try {
     return llm.registerAdapter(providers, target);
   } catch (error) {

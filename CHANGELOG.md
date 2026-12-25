@@ -3,6 +3,7 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 ## 2.6.5-lm.11 — Marvis 4100404 修复、WorkBuddy 同号双机、渠道固定账号与重启掉号修复
 
+- 同一渠道支持按对话独立选择账号：账号选择器与额度弹窗的切换改为写入 `.dsh/.xdpool/session-preferred.json`（路由 `GET/POST /plugins/dsh-xdpool/session-preferred`），以 `sessionId → provider → accountId` 保存；没有会话绑定时回退全局 `channel-preferred.json` / WorkBuddy `preferred.json`。原生渠道、渠道包适配器与 WorkBuddy 池取号均在请求期通过会话上下文或 `x-dsh-xdpool-session` 请求头读取当前对话绑定，新开对话切换账号不再影响已有对话。
 - 修复 Marvis 渠道 403 / 4100404 风控拦截：对齐上游 PR #347 的本地签名方案，改用 504 字符本地签名 `uskey`，同步请求头与 `ext` 字段，并按设备维度设置失败冷却；单账号内仍保留一次认证重试。
 - WorkBuddy 同号双机（跨网络零配置）：默认开启局域网自动共享（UDP 47811–47813 发现 + `GET /xdpool/workbuddy/shared`）与互联网加密匿名中继（`https://ntfy.sh`）。按账号 uid/uin 派生主题 `xdpool-wb-<HMAC 32hex>` 与 AES-256-GCM 密钥；刷新成功后发布最新登录态，启动/刷新前先拉取较新的共享副本；只读从设备不发布；接收端仅接受 `lastRefreshAtMs` 或 `expiresAtMs` 确实更新的副本，避免旧中继消息倒退覆盖。
 - 新增配置项 `workbuddySharedFile`、`workbuddyReadOnly`、`workbuddyLanShare`（默认开启）、`workbuddyInternetRelay`（默认开启）。
