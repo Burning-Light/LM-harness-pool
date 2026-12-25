@@ -4543,6 +4543,14 @@ export interface Config {
   marvisUskeyMode?: 'auto' | 'native' | 'local';
   /** Per-account daily token soft cap before rotating to the next Marvis account. */
   marvisSoftCapTokens?: number;
+  /** 同号双机：WorkBuddy 共享凭证文件路径（两台设备指向同一个可同步/可读写文件；空=不启用）。主设备写、从设备读。 */
+  workbuddySharedFile?: string;
+  /** 同号双机：只读从设备模式（不刷新 token、不读本机 .info、不写共享文件）。 */
+  workbuddyReadOnly?: boolean;
+  /** 同号双机（零配置）：局域网自动共享 WorkBuddy 登录态（默认开启）。 */
+  workbuddyLanShare?: boolean;
+  /** 同号双机（零配置）：不同局域网时经加密匿名中继同步 WorkBuddy 登录态（默认开启）。 */
+  workbuddyInternetRelay?: boolean;
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {

@@ -1,6 +1,14 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## 2.6.5-lm.11 — Marvis 4100404 修复、WorkBuddy 同号双机、渠道固定账号与重启掉号修复
+
+- 修复 Marvis 渠道 403 / 4100404 风控拦截：对齐上游 PR #347 的本地签名方案，改用 504 字符本地签名 `uskey`，同步请求头与 `ext` 字段，并按设备维度设置失败冷却；单账号内仍保留一次认证重试。
+- WorkBuddy 同号双机（跨网络零配置）：默认开启局域网自动共享（UDP 47811–47813 发现 + `GET /xdpool/workbuddy/shared`）与互联网加密匿名中继（`https://ntfy.sh`）。按账号 uid/uin 派生主题 `xdpool-wb-<HMAC 32hex>` 与 AES-256-GCM 密钥；刷新成功后发布最新登录态，启动/刷新前先拉取较新的共享副本；只读从设备不发布；接收端仅接受 `lastRefreshAtMs` 或 `expiresAtMs` 确实更新的副本，避免旧中继消息倒退覆盖。
+- 新增配置项 `workbuddySharedFile`、`workbuddyReadOnly`、`workbuddyLanShare`（默认开启）、`workbuddyInternetRelay`（默认开启）。
+- 除 WorkBuddy 外的渠道新增“当前固定账号”偏好（`.dsh/.xdpool/channel-preferred.json`，路由 `GET/POST /plugins/dsh-xdpool/channel-preferred`）：Marvis、AStudio、Accio、百智云、AutoClaw、豆包原生渠道与渠道包渠道均固定使用手动选中的账号，任务/请求进行中不再自动换号或按冷却跳号（渠道包 `getAvailableAccount` 遇到固定账号被排除时直接返回空，不重试换号），便于多开 Marvis 账号且降低触发风控的概率。
+- 设置页渠道卡片与输入框底部额度弹出面板的所有渠道账号行均支持“设为当前 / 当前使用”切换（WorkBuddy 仍走原 `/accounts/preferred` 路由）。
+- 修复 WorkBuddy 浏览器重新登录后“重启就掉号”：`adoptBrowserCredential` 会按同一账号的多种 id（现有 id、uin 派生 id、uid 派生 id）及标签尾部 uid 前缀清理磁盘 `ignored.json` 中的旧忽略记录，并同步刷新宿主忽略缓存；重新登录后重启不再把该账号过滤掉。
 ## 2.6.5-lm.10 — 图片发送修复、Qoder/TRAE 换号、插件直连渠道与账号池卡片
 
 - 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。

@@ -31277,6 +31277,37 @@ var AccountPool = class {
    * 「池认为最优的一个」，无法枚举候选自己去重。
    */
   async getAvailableAccount(provider, modelId, excludeAccountIds) {
+    // [xdpool-local] 当前固定账号（卡片「设为当前」）：非 WorkBuddy 渠道只认选中的号，
+    // 没选过则固定用池中第一个启用账号；任务/请求重试（excludeAccountIds 非空）时返回 null，
+    // 不自动换号，避免多号轮换触发风控。
+    if (provider !== "buddy" && provider !== "workbuddy") {
+      const pinnedTable = globalThis.__xdpoolPinnedAccounts;
+      const pinnedId = typeof pinnedTable?.[provider] === "string" ? pinnedTable[provider].trim() : "";
+      const all = this.readAccounts();
+      const pool = all.filter((a) => a.provider === provider);
+      let targetId = pinnedId;
+      if (targetId === "") {
+        const first = pool.find((a) => a.enabled);
+        if (first === void 0) return null;
+        targetId = first.id;
+      }
+      if (excludeAccountIds !== void 0 && excludeAccountIds.has(targetId)) return null;
+      const pinned = pool.find((a) => a.id === targetId);
+      if (pinned !== void 0) {
+        if (!pinned.enabled) return null;
+        try {
+          const resolved = await this.ctx.credentials.resolve(credentialRef(pinned.credentialRef));
+          if (!resolved) return null;
+          const credential = JSON.parse(resolved.value);
+          noteXdpoolChannelUsagePick(provider, pinned.id);
+          return { entry: pinned, credential };
+        } catch (error) {
+          this.ctx.logger?.warn?.(`[channel-pack] \u56FA\u5B9A\u8D26\u53F7 ${targetId} \u8BFB\u53D6\u51ED\u636E\u5931\u8D25: ${String(error)}`);
+          return null;
+        }
+      }
+      // 选中的账号已不存在（被删）：交给正常选择，避免整个渠道直接卡死。
+    }
     const candidates = this.readAccounts().filter((a) => a.provider === provider && a.enabled).filter((a) => excludeAccountIds === void 0 || !excludeAccountIds.has(a.id)).filter((a) => {
       if (modelId.length === 0) return true;
       if (!a.modelRateLimits) return true;
