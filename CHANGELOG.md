@@ -8,6 +8,7 @@
 - 新增配置项 `workbuddySharedFile`、`workbuddyReadOnly`、`workbuddyLanShare`（默认开启）、`workbuddyInternetRelay`（默认开启）。
 - 除 WorkBuddy 外的渠道新增“当前固定账号”偏好（`.dsh/.xdpool/channel-preferred.json`，路由 `GET/POST /plugins/dsh-xdpool/channel-preferred`）：Marvis、AStudio、Accio、百智云、AutoClaw、豆包原生渠道与渠道包渠道均固定使用手动选中的账号，任务/请求进行中不再自动换号或按冷却跳号（渠道包 `getAvailableAccount` 遇到固定账号被排除时直接返回空，不重试换号），便于多开 Marvis 账号且降低触发风控的概率。
 - 设置页渠道卡片与输入框底部额度弹出面板的所有渠道账号行均支持“设为当前 / 当前使用”切换（WorkBuddy 仍走原 `/accounts/preferred` 路由）。
+- 输入框模型选择器旁新增紧凑「账号」选择器（`conversation.input.right` 插槽）：在新建对话的空白首页和已有对话中都会显示，跟随当前选中模型的渠道列出本渠道账号与余额，可直接“设为当前 / 当前优先”（非 WorkBuddy 渠道设为当前固定账号，任务中不自动换号；WorkBuddy 设为优先账号），解决新建对话发送前没有卡片可切换账号的问题。
 - 修复 WorkBuddy 浏览器重新登录后“重启就掉号”：`adoptBrowserCredential` 会按同一账号的多种 id（现有 id、uin 派生 id、uid 派生 id）及标签尾部 uid 前缀清理磁盘 `ignored.json` 中的旧忽略记录，并同步刷新宿主忽略缓存；重新登录后重启不再把该账号过滤掉。
 ## 2.6.5-lm.10 — 图片发送修复、Qoder/TRAE 换号、插件直连渠道与账号池卡片
 
