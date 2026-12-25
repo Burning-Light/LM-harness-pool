@@ -10,6 +10,8 @@
 - 设置页渠道卡片与输入框底部额度弹出面板的所有渠道账号行均支持“设为当前 / 当前使用”切换（WorkBuddy 仍走原 `/accounts/preferred` 路由）。
 - 输入框模型选择器旁新增紧凑「账号」选择器（`conversation.input.right` 插槽）：在新建对话的空白首页和已有对话中都会显示，跟随当前选中模型的渠道列出本渠道账号与余额，可直接“设为当前 / 当前优先”（非 WorkBuddy 渠道设为当前固定账号，任务中不自动换号；WorkBuddy 设为优先账号），解决新建对话发送前没有卡片可切换账号的问题。
 - 修复 WorkBuddy 浏览器重新登录后“重启就掉号”：`adoptBrowserCredential` 会按同一账号的多种 id（现有 id、uin 派生 id、uid 派生 id）及标签尾部 uid 前缀清理磁盘 `ignored.json` 中的旧忽略记录，并同步刷新宿主忽略缓存；重新登录后重启不再把该账号过滤掉。
+- 修复 WorkBuddy 国内版浏览器登录参数：`BROWSER_LOGIN_PRODUCTS.cn` 改用 WorkBuddy 国内版官方登录参数（endpoint `https://www.workbuddy.cn`、platform `workbuddy`、UA `WorkBuddy/5.13.2`），解决新登录账号拿到 CodeBuddy realm token 后被 WorkBuddy 网关 401 拒绝的问题。
+- 修复 Marvis 对话“发起后直接完成、没有回复”：Marvis 网关会把 DSH 以 user 身份注入的 `<system-reminder>` / 技能目录 / MNEMON 记忆快照误判为 prompt injection，返回 HTTP 200 但只有 `finish_reason: content_filter`；现改为在 Marvis 序列化时把这类内部上下文提升到 system 消息（保留全部内容），并识别 `content_filter` 返回明确的中文错误提示，不再静默显示“已完成”。
 ## 2.6.5-lm.10 — 图片发送修复、Qoder/TRAE 换号、插件直连渠道与账号池卡片
 
 - 为 WorkBuddy / 聚合渠道的 pi-ai 适配器补齐 `requestImageBudgetCount: 20`，修复新版宿主 `dsh-llm-pi-ai 0.3.x` 在计算 `maxRequestImageBytes / requestImageBudgetCount` 时因缺省导致 `NaN`、图片请求被附件层以 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）拒绝的问题。
