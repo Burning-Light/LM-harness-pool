@@ -3,6 +3,8 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 ## 2.6.5-lm.11 — Marvis 4100404 修复、WorkBuddy 同号双机、渠道固定账号与重启掉号修复
 
+- Marvis 多账号同设备共存：每次新增/重新登录账号使用独立虚拟设备 GUID（32 位十六进制），该账号的登录兑换、钱包与聊天请求统一使用自己的 GUID，避免新登录把旧账号顶掉；需配合下方 4100406 的 system 折叠兜底使用。
+
 - 修复部分 Marvis 账号对带 system 消息的请求返回 `4100406 非法请求` 的问题：在原有首行改写重试仍被拒绝时，增加最后一级兜底——把 system/developer 消息内容折叠为一条前置 user 消息后重试一次（仅在 4100406 时触发，不改变正常账号行为）。
 - 同一渠道支持按对话独立选择账号：账号选择器与额度弹窗的切换改为写入 `.dsh/.xdpool/session-preferred.json`（路由 `GET/POST /plugins/dsh-xdpool/session-preferred`），以 `sessionId → provider → accountId` 保存；没有会话绑定时回退全局 `channel-preferred.json` / WorkBuddy `preferred.json`。原生渠道、渠道包适配器与 WorkBuddy 池取号均在请求期通过会话上下文或 `x-dsh-xdpool-session` 请求头读取当前对话绑定，新开对话切换账号不再影响已有对话。
 - 修复 Marvis 渠道 403 / 4100404 风控拦截：对齐上游 PR #347 的本地签名方案，改用 504 字符本地签名 `uskey`，同步请求头与 `ext` 字段，并按设备维度设置失败冷却；单账号内仍保留一次认证重试。
