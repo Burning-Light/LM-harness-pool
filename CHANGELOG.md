@@ -1,13 +1,15 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-## 2.6.5-lm.11 — Marvis 4100404 修复、WorkBuddy 同号双机、渠道固定账号与重启掉号修复
+## 2.6.5-lm.12 — Marvis 多账号共存与 WorkBuddy 登录自愈
 
 - WorkBuddy 登录失效自愈：积分/状态探测遇到网关 401/403 时先强制 refresh token 并重试一次，只有 refresh 失败或重试仍被拒才标记 `credential_dead`；已停用账号在状态面板打开时（每账号 60 秒最多一次）自动尝试强制刷新复活，自动任务探测 `reviveBenched` 同样先探测、失败后强制刷新并复测；聚合成员请求遇到 `session_dead` 也先刷新令牌再重试，不再直接判死。账号卡片在“登录已被拒绝”时显示「重新登录」按钮，复用 WorkBuddy 浏览器登录流程并按 uid 原地替换旧账号、清除失效标记（修复浏览器登录账号只能看到“去桌面端重新登录”提示的问题）。同时串行化 `accounts.json` 与共享凭据写入并使用唯一临时文件名，修复启动重扫与令牌刷新并发时 `could not persist the account store`（`rename` 报 ENOENT）可能丢失或覆盖新刷新令牌、导致下次刷新被上游判重放并撤销登录态的问题。
 
 - Marvis 多账号同设备共存：每次新增/重新登录账号使用独立虚拟设备 GUID（32 位十六进制），该账号的登录兑换、钱包与聊天请求统一使用自己的 GUID，避免新登录把旧账号顶掉；需配合下方 4100406 的 system 折叠兜底使用。
 
 - 修复部分 Marvis 账号对带 system 消息的请求返回 `4100406 非法请求` 的问题：在原有首行改写重试仍被拒绝时，增加最后一级兜底——把 system/developer 消息内容折叠为一条前置 user 消息后重试一次（仅在 4100406 时触发，不改变正常账号行为）。
+## 2.6.5-lm.11 — Marvis 4100404 修复、WorkBuddy 同号双机、渠道固定账号与重启掉号修复
+
 - 同一渠道支持按对话独立选择账号：账号选择器与额度弹窗的切换改为写入 `.dsh/.xdpool/session-preferred.json`（路由 `GET/POST /plugins/dsh-xdpool/session-preferred`），以 `sessionId → provider → accountId` 保存；没有会话绑定时回退全局 `channel-preferred.json` / WorkBuddy `preferred.json`。原生渠道、渠道包适配器与 WorkBuddy 池取号均在请求期通过会话上下文或 `x-dsh-xdpool-session` 请求头读取当前对话绑定，新开对话切换账号不再影响已有对话。
 - 修复 Marvis 渠道 403 / 4100404 风控拦截：对齐上游 PR #347 的本地签名方案，改用 504 字符本地签名 `uskey`，同步请求头与 `ext` 字段，并按设备维度设置失败冷却；单账号内仍保留一次认证重试。
 - WorkBuddy 同号双机（跨网络零配置）：默认开启局域网自动共享（UDP 47811–47813 发现 + `GET /xdpool/workbuddy/shared`）与互联网加密匿名中继（`https://ntfy.sh`）。按账号 uid/uin 派生主题 `xdpool-wb-<HMAC 32hex>` 与 AES-256-GCM 密钥；刷新成功后发布最新登录态，启动/刷新前先拉取较新的共享副本；只读从设备不发布；接收端仅接受 `lastRefreshAtMs` 或 `expiresAtMs` 确实更新的副本，避免旧中继消息倒退覆盖。
